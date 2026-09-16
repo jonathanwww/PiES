@@ -127,7 +127,6 @@ test('current failed solves are red but retry remains enabled, including transpo
     assert.equal(status.kind, 'failed');
     assert.equal(status.tone, 'error');
     assert.equal(status.canSolve, true);
-    assert.equal(status.buttonLabel, 'Retry solve');
     assert.equal(status.detail, 'Residual exceeds tolerance.');
     const transport = deriveSolveStatus(input({ latestSolve: latest(true), solveError: 'Python worker stopped.' }));
     assert.equal(transport.kind, 'failed', 'A newer transport failure supersedes older successful history');
@@ -144,7 +143,6 @@ test('success or failure from stale settings, another document, or an old versio
         ]) {
             const status = deriveSolveStatus(input({ latestSolve: previous }));
             assert.equal(status.kind, 'ready');
-            assert.equal(status.buttonLabel, 'Solve system');
         }
     }
     assert.equal(deriveSolveStatus(input({ latestSolve: latest(true, { rows: [] }) })).kind, 'ready', 'An empty script-created dataset is not a solved system');
@@ -154,7 +152,6 @@ test('a current successful result says solved while current unit warnings remain
     const solved = deriveSolveStatus(input({ latestSolve: latest(true) }));
     assert.equal(solved.kind, 'solved');
     assert.equal(solved.tone, 'success');
-    assert.equal(solved.buttonLabel, 'Solve again');
     const warned = deriveSolveStatus(input({ latestSolve: latest(true), analysis: analysis({ diagnostics: [diagnostic('warning', 'Equation sides have incompatible dimensions.')] }) }));
     assert.equal(warned.kind, 'solved');
     assert.equal(warned.tone, 'warning');

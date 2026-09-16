@@ -55,15 +55,14 @@ export class PiesStatusBarContribution implements FrontendApplicationContributio
         const status = this.state.solveStatus;
         const busy = !!this.state.busy;
         const blocked = !status.canSolve;
-        const icon = busy ? 'loading~spin' : status.tone === 'error' ? 'error' : status.tone === 'warning' ? 'warning' : 'play';
         const counts = status.equations === undefined ? '' : `${status.equations.toLocaleString()} ${status.equations === 1 ? 'equation' : 'equations'} · ${status.unknowns!.toLocaleString()} ${status.unknowns === 1 ? 'unknown' : 'unknowns'} · `;
         const detail = `${this.state.documentName}\n${status.detail}\nEquations are checked automatically after edits.`;
         this.publish(IDS.solve, {
-            text: `$(${icon}) ${status.buttonLabel}`, priority: 10000,
+            text: '$(play) Solve system', priority: 10000,
             className: `pies-solve-control pies-status-${status.tone}${blocked ? ' pies-status-disabled' : ''}`,
             command: status.canSolve ? 'pies.solve' : undefined,
             tooltip: `${detail}${status.canSolve ? '\nSolve: F9' : ''}`,
-            accessibilityInformation: { label: `${status.buttonLabel}. ${status.label}${blocked ? '. Unavailable' : ''}`, role: 'button' }
+            accessibilityInformation: { label: `Solve system. ${status.label}${blocked ? '. Unavailable' : ''}`, role: 'button' }
         });
         if (busy) {
             this.publish(IDS.stop, { text: '$(debug-stop) Stop', priority: 9999, command: 'pies.stop', className: 'pies-stop-control', tooltip: 'Stop calculation (Shift+F9)', accessibilityInformation: { label: 'Stop calculation', role: 'button' } });

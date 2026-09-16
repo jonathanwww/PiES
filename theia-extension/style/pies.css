@@ -207,11 +207,12 @@
 .pies-panel .pies-actions { padding: 10px 16px; }
 
 /* Worksheet controls live in Theia's existing blue status bar. */
-:root { --theia-statusBar-height: 28px; }
+:root { --theia-statusBar-height: 32px; }
 #theia-statusBar .area.left { flex: 1 1 auto; min-width: 0; gap: 5px; }
 #theia-statusBar .area.right { flex: 0 0 auto; gap: 5px; }
 #theia-statusBar .element.pies-solve-control,
 #theia-statusBar .element.pies-stop-control { flex-shrink: 0; padding: 0 7px; margin: 2px 0; border-radius: 3px; font-weight: 600; }
+#theia-statusBar .element.pies-solve-control { padding: 0 11px; font-size: 13px; }
 #theia-statusBar .element.pies-status-success { background: #176b43; color: #fff; }
 #theia-statusBar .element.pies-status-warning { background: #704c00; color: #fff; }
 #theia-statusBar .element.pies-status-error,

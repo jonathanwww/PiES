@@ -19,6 +19,7 @@
     "@theia/filesystem": "1.75.0",
     "@theia/markers": "1.75.0",
     "@theia/monaco": "1.75.0",
+    "@theia/outline-view": "1.75.0",
     "@theia/workspace": "1.75.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

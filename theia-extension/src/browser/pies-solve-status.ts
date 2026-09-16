@@ -22,7 +22,6 @@ export interface SolveStatus {
     label: string;
     detail: string;
     canSolve: boolean;
-    buttonLabel: string;
     /** Diagnostic counts and structural counts refer only to current analysis. */
     errors: number;
     warnings: number;
@@ -50,51 +49,50 @@ export function deriveSolveStatus(input: SolveStatusInput): SolveStatus {
         unknowns: analysis?.structural.unknowns
     };
     const status = (kind: SolveStatus['kind'], tone: SolveStatus['tone'], label: string, detail: string,
-        canSolve = false, buttonLabel = 'Solve system'): SolveStatus => ({ kind, tone, label, detail, canSolve, buttonLabel, ...counts });
+        canSolve = false): SolveStatus => ({ kind, tone, label, detail, canSolve, ...counts });
 
     if (input.busy) {
         const label = input.busy === 'solve' ? 'Solving…' : input.busy === 'namespace' ? 'Applying namespace…' : 'Running script…';
-        return status('busy', 'warning', label, 'Wait for the current operation to finish, or stop it before solving again.', false,
-            input.busy === 'solve' ? 'Solving…' : 'Python busy');
+        return status('busy', 'warning', label, 'Wait for the current operation to finish, or stop it before solving again.');
     }
     if (!input.document) {
         return status('no-document', 'neutral', 'Open a worksheet', 'Open a .pies or .pies-python worksheet to check and solve equations.');
     }
     if (input.checking) {
-        return status('checking', 'warning', 'Checking equations…', 'Wait for validation of the current worksheet before solving.', false, 'Checking…');
+        return status('checking', 'warning', 'Checking equations…', 'Wait for validation of the current worksheet before solving.');
     }
     if (input.analysisError) {
-        return status('invalid', 'error', 'Check failed', input.analysisError, false, 'Cannot solve');
+        return status('invalid', 'error', 'Check failed', input.analysisError);
     }
     if (!analysis) {
-        return status('checking', 'warning', 'Checking equations…', 'The current worksheet has not finished validation.', false, 'Checking…');
+        return status('checking', 'warning', 'Checking equations…', 'The current worksheet has not finished validation.');
     }
     if (errors) {
         return status('invalid', 'error', `${errors.toLocaleString()} equation ${errors === 1 ? 'issue' : 'issues'}`,
-            firstError + (errors > 1 ? ` (${errors - 1} more ${errors === 2 ? 'error' : 'errors'} in Problems.)` : ''), false, 'Fix equations');
+            firstError + (errors > 1 ? ` (${errors - 1} more ${errors === 2 ? 'error' : 'errors'} in Problems.)` : ''));
     }
     const structure = analysis.structural;
     if (!structure.equations) {
-        return status('empty', 'neutral', 'No equations', 'Add at least one equation before solving.', false, 'Add equations');
+        return status('empty', 'neutral', 'No equations', 'Add at least one equation before solving.');
     }
     const constraints = structure.status === 'constraints_present';
     if (input.method === 'newton') {
         if (constraints) {
-            return status('method-error', 'error', 'Change solver', 'Newton supports equality equations only. Choose least squares for <= or >= constraints.', false, 'Cannot solve');
+            return status('method-error', 'error', 'Change solver', 'Newton supports equality equations only. Choose least squares for <= or >= constraints.');
         }
         // Constant-only systems are evaluated without entering the Newton solver.
         if (structure.unknowns > 0 && structure.equations !== structure.unknowns) {
-            return status('method-error', 'error', 'Change solver', 'Newton requires equal numbers of equations and unknowns. Choose least squares or revise the system.', false, 'Cannot solve');
+            return status('method-error', 'error', 'Change solver', 'Newton requires equal numbers of equations and unknowns. Choose least squares or revise the system.');
         }
     }
     if (input.solveError) {
-        return status('failed', 'error', 'Last solve failed', input.solveError, true, 'Retry solve');
+        return status('failed', 'error', 'Last solve failed', input.solveError, true);
     }
     const latest = input.latestSolve;
     const result = latest?.configurationMatches && latest.result.uri === input.document.uri
         && latest.result.version === input.document.version ? latest.result : undefined;
     if (result && !result.success) {
-        return status('failed', 'error', 'Last solve failed', result.message || 'The solver did not verify a solution. Adjust settings or try again.', true, 'Retry solve');
+        return status('failed', 'error', 'Last solve failed', result.message || 'The solver did not verify a solution. Adjust settings or try again.', true);
     }
 
     let warning = firstWarning;
@@ -119,7 +117,7 @@ export function deriveSolveStatus(input: SolveStatusInput): SolveStatus {
     }
     if (result?.success && result.rows.length) {
         return status('solved', warning ? 'warning' : 'success', warning ? 'Solved with warnings' : 'Solved',
-            [result.message || 'The last solve verified numerical feasibility.', warning].filter(Boolean).join('\n'), true, 'Solve again');
+            [result.message || 'The last solve verified numerical feasibility.', warning].filter(Boolean).join('\n'), true);
     }
     if (warning) {
         return status('warning', 'warning', warningLabel, warning, true);

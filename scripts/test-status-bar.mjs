@@ -107,12 +107,14 @@ test('unchanged worksheet status causes no repeated publication or live-region u
     h.contribution.onStart();
     assert.equal(h.published.length, 3);
     assert.equal(h.entry('pies-solve').command, 'pies.solve');
+    assert.equal(h.entry('pies-solve').text, '$(play) Solve system');
     assert.equal(h.entry('pies-equations').text, '2 equations · 2 unknowns · Ready to solve');
     for (let i = 0; i < 10; i++) h.fire();
     assert.equal(h.published.length, 3);
     assert.equal(h.removed.length, 0);
     h.input.checking = true; h.fire();
     assert.equal(h.entry('pies-solve').command, undefined);
+    assert.equal(h.entry('pies-solve').text, '$(play) Solve system');
     assert.match(h.entry('pies-equations').text, /Checking/);
     const count = h.published.length;
     h.fire(); assert.equal(h.published.length, count);
@@ -126,6 +128,7 @@ for (const operation of ['solve', 'script', 'namespace']) {
         h.input.busy = operation; h.fire();
         assert.equal(h.entry('pies-stop').command, 'pies.stop');
         assert.equal(h.entry('pies-solve').command, undefined);
+        assert.equal(h.entry('pies-solve').text, '$(play) Solve system');
         assert.equal(h.entry('pies-solver-settings').command, undefined);
         const count = h.published.length;
         h.fire(); assert.equal(h.published.length, count);
@@ -143,6 +146,7 @@ test('failed checks and equation issues expose an actionable summary; normal sta
     assert.equal(h.entry('pies-equations').command, undefined);
     assert.equal(h.entry('pies-equations').accessibilityInformation.role, 'status');
     h.input.analysisError = 'Analysis unavailable'; h.fire();
+    assert.equal(h.entry('pies-solve').text, '$(play) Solve system');
     assert.equal(h.entry('pies-equations').command, 'pies.retryEquationCheck');
     assert.equal(h.entry('pies-equations').accessibilityInformation.role, 'button');
     h.input.analysisError = '';
