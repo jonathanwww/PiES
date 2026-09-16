@@ -197,8 +197,6 @@
 .pies-panel-heading h2 { margin: 0; font-size: 18px; font-weight: 550; }
 .pies-panel-heading > div { min-width: 0; }
 .pies-panel-heading > div > span { display: block; color: var(--pies-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pies-panel-status { color: var(--pies-muted); font-size: 10px; padding: 0 18px 8px; border-bottom: 1px solid var(--pies-border); }
-.pies-panel-status b { color: var(--theia-foreground); font-weight: 500; }
 .pies-python-editor { height: 340px; min-height: 220px; border: 1px solid var(--pies-border); border-radius: 5px; overflow: hidden; resize: vertical; }
 .pies-panel .pies-python-actions { flex-wrap: wrap; }
 .pies-log section { border: 1px solid var(--pies-border); border-radius: 5px; margin-bottom: 10px; overflow: hidden; }
@@ -207,3 +205,28 @@
 .pies-log pre { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 var(--theia-code-font-family, monospace); max-height: 400px; overflow: auto; }
 .pies-panel .pies-content { padding: 15px 16px; }
 .pies-panel .pies-actions { padding: 10px 16px; }
+
+/* Worksheet controls live in Theia's existing blue status bar. */
+:root { --theia-statusBar-height: 28px; }
+#theia-statusBar .area.left { flex: 1 1 auto; min-width: 0; gap: 5px; }
+#theia-statusBar .area.right { flex: 0 0 auto; gap: 5px; }
+#theia-statusBar .element.pies-solve-control,
+#theia-statusBar .element.pies-stop-control { flex-shrink: 0; padding: 0 7px; margin: 2px 0; border-radius: 3px; font-weight: 600; }
+#theia-statusBar .element.pies-status-success { background: #176b43; color: #fff; }
+#theia-statusBar .element.pies-status-warning { background: #704c00; color: #fff; }
+#theia-statusBar .element.pies-status-error,
+#theia-statusBar .element.pies-stop-control { background: #a12630; color: #fff; }
+#theia-statusBar .element.pies-status-neutral { background: #ffffff1c; }
+#theia-statusBar .element.pies-solve-control:hover:not(.pies-status-disabled),
+#theia-statusBar .element.pies-stop-control:hover { filter: brightness(1.15); }
+#theia-statusBar .element.pies-status-disabled { cursor: default; }
+#theia-statusBar .element.pies-settings-control { flex-shrink: 0; }
+#theia-statusBar .element.pies-settings-control.pies-status-disabled { opacity: .55; }
+#theia-statusBar .element.pies-equation-summary { min-width: 0; flex: 0 1 auto; font-variant-numeric: tabular-nums; }
+#theia-statusBar .element.pies-equation-summary > span { overflow: hidden; text-overflow: ellipsis; }
+#theia-statusBar .element:focus-visible { outline: 1px solid currentColor; outline-offset: -2px; }
+.pies-solver-settings-dialog .dialogContent { display: grid; gap: 14px; min-width: 300px; }
+.pies-solver-settings-dialog label { display: grid; gap: 5px; font-size: 12px; }
+.pies-solver-settings-dialog label > input,
+.pies-solver-settings-dialog label > select { width: 100%; box-sizing: border-box; }
+.pies-solver-settings-dialog p { margin: 0; color: var(--theia-descriptionForeground); font-size: 12px; line-height: 1.6; }

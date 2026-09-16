@@ -114,7 +114,7 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
             const calculation = this.state.solve();
             await this.openPanel('results');
             await calculation;
-        }, isEnabled: () => this.hasWorksheet() && !this.state.busy });
+        }, isEnabled: () => this.state.solveStatus.canSolve });
         commands.registerCommand(PiesCommands.STOP, { execute: () => this.state.cancel() });
         commands.registerCommand(PiesCommands.OPEN, { execute: () => this.openWorkbench() });
         commands.registerCommand(PiesCommands.NEW, { execute: () => this.newWorksheet() });
@@ -147,11 +147,6 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
             { command: PiesCommands.SOLVE.id, keybinding: 'f9' },
             { command: PiesCommands.STOP.id, keybinding: 'shift+f9' }
         );
-    }
-
-    protected hasWorksheet(): boolean {
-        const editor = this.editors.currentEditor || this.editors.activeEditor;
-        return !!editor && this.isWorksheet(editor.editor.uri);
     }
 
     protected isWorksheet(uri: URI): boolean {
@@ -188,6 +183,9 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
 
     protected editorChanged(widget: EditorWidget | undefined): void {
         if (!widget) {
+            this.currentUri = undefined;
+            this.state.documentChanged();
+            this.scheduleAnalysis();
             return;
         }
         this.track(widget);

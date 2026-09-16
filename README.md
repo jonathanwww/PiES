@@ -61,6 +61,10 @@ The syntax mode is explicit. PiES does not guess whether `x = 1` is an equation 
 
 Equations use Theia's central editor. The seven independent panels can be moved and resized using Theia's docking layout, and reopened from the **PiES** menu.
 
+The existing blue bottom status bar contains **Solve**, equation/unknown counts, readiness, and the **solver settings** gear. **Stop** appears during execution. Checking runs automatically after edits, object changes and namespace/script updates; no refresh is needed. Green means ready or solved, amber means checking/running or structural warnings, and red means blocking errors or a failed solve. Red failures can be retried; syntax errors must be fixed first. Least squares can attempt non-square systems, so an unequal count is a warning rather than proof that no solution exists. Hover the status for details, or click an issue count to open Problems. A failed background check offers retry from the status text.
+
+Encoding, line-ending, indentation, language and formatter indicators are omitted from the bar; Problems, cursor position, notifications and workspace trust remain available. Solver settings apply together on **Save** and mark previous results stale.
+
 | Panel | Use |
 | --- | --- |
 | **Objects** | Variables, Parameters, and Functions tabs; search attributes, sort, select across pages, and edit individually or with **Update selected**. Variables support guesses, bounds, and units; parameters and functions support units. |
@@ -89,10 +93,12 @@ yarn benchmark
 node scripts/generate-stress.mjs
 ```
 
-`yarn test` compiles the extension, then runs all five suites:
+`yarn test` compiles the extension, then runs the regression suites:
 
 - `yarn test:core` — Python parsing, analysis, numerical solving, and scripting.
 - `yarn test:state` — stale snapshots, metadata, source edits/Undo, execution, and cancellation.
+- `yarn test:solve-status` — readiness, solver restrictions, structural warnings and stale-result colors.
+- `yarn test:status-bar` — shared controls, keyboard activation, settings lifecycle and native status items.
 - `yarn test:objects` — bounded rendering, search, sorting, selection, and bulk editing.
 - `yarn test:results` — row/column pagination, sorting, selection, and reusable values.
 - `yarn test:service` — Python process bridge and integration smoke tests.

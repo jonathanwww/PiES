@@ -21,7 +21,7 @@ export function ResultsPanel({ state }: { state: PiesState }): React.ReactElemen
         return <div className="pies-results-panel"><div className="pies-results-empty">
             <i className={'codicon codicon-' + (state.busy === 'solve' ? 'loading pies-spin' : 'table')} aria-hidden="true" />
             <h3>{state.busy === 'solve' ? 'Solving your system…' : 'Your solutions appear here'}</h3>
-            <p>{state.busy === 'solve' ? 'Keep editing while the calculation runs, or stop it from the toolbar.' : 'Solve a worksheet to compare named runs, inspect every solution, and export values.'}</p>
+            <p>{state.busy === 'solve' ? 'Keep editing while the calculation runs, or use Stop in the bottom bar.' : 'Solve a worksheet to compare named runs, inspect every solution, and export values.'}</p>
             {state.error && <p className="pies-results-error" role="alert">{state.error}</p>}
         </div></div>;
     }

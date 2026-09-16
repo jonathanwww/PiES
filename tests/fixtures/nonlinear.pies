@@ -1,0 +1,8 @@
+# Intersection of a circle and a line.
+# Expected solution from positive initial guesses: x = 3, y = 4.
+
+radius := 5
+x**2 + y**2 = radius**2
+y - x = 1
+
+# There is also a negative solution. Initial guesses affect which root is found.

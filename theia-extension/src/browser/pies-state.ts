@@ -4,6 +4,7 @@ import { EditorManager } from '@theia/editor/lib/browser';
 import { WorkspaceTrustService } from '@theia/workspace/lib/browser/workspace-trust-service';
 import type { editor as MonacoEditor } from '@theia/monaco-editor-core';
 import { Analysis, AnalyzeRequest, ExecutionResult, ObjectKind, PiesService, SolveResult, UnitMetadata, VariableInfo } from '../common/pies-protocol';
+import { deriveSolveStatus, SolveStatus } from './pies-solve-status';
 
 export interface ResultEntry {
     id: string;
@@ -11,6 +12,26 @@ export interface ResultEntry {
     created: number;
     result: SolveResult;
     configuration: number;
+}
+
+export interface SolverSettings {
+    method: 'least_squares' | 'newton';
+    tolerance: number;
+    maxIterations: number;
+}
+
+/** Shared by state updates and the settings dialog's non-mutating validation. */
+export function solverSettingsError(settings: SolverSettings): string {
+    if (settings.method !== 'least_squares' && settings.method !== 'newton') {
+        return 'Choose trust-region least squares or Newton.';
+    }
+    if (!Number.isFinite(settings.tolerance) || settings.tolerance <= 0) {
+        return 'Tolerance must be a finite number greater than zero.';
+    }
+    if (!Number.isSafeInteger(settings.maxIterations) || settings.maxIterations <= 0) {
+        return 'Iteration limit must be a positive integer.';
+    }
+    return '';
 }
 
 function readSetting<T>(key: string, fallback: T): T {
@@ -51,9 +72,7 @@ export class PiesState {
     symbols: { name: string; kind: string; signature?: string }[] = [];
     history: ResultEntry[] = [];
     selectedResultId: string | undefined;
-    method: 'least_squares' | 'newton' = 'least_squares';
-    tolerance = 1e-8;
-    maxIterations = 200;
+    protected solverSettings: SolverSettings = { method: 'least_squares', tolerance: 1e-8, maxIterations: 200 };
     protected variableSettings = readSetting<Record<string, Record<string, Partial<VariableInfo>>>>('variables', {});
     protected parameterSettings = readSetting<Record<string, Record<string, UnitMetadata>>>('parameters', {});
     protected functionSettings = readSetting<Record<string, Record<string, UnitMetadata>>>('functions', {});
@@ -65,6 +84,23 @@ export class PiesState {
     protected analysisTask: Promise<void> | undefined;
     protected analyzeAgain = false;
     protected analysisError = '';
+    protected analysisErrorSnapshot: { uri: string; version: number; sequence: number } | undefined;
+    protected solveErrorSnapshot: { uri: string; version: number; configuration: number; message: string } | undefined;
+
+    get method(): SolverSettings['method'] { return this.solverSettings.method; }
+    get tolerance(): number { return this.solverSettings.tolerance; }
+    get maxIterations(): number { return this.solverSettings.maxIterations; }
+
+    /** Solver choices affect saved results, but do not change equation analysis. */
+    updateSolverSettings(patch: Partial<SolverSettings>): void {
+        const next = { ...this.solverSettings, ...patch };
+        const error = solverSettingsError(next);
+        if (error) { throw new Error(error); }
+        if (next.method === this.method && next.tolerance === this.tolerance && next.maxIterations === this.maxIterations) { return; }
+        this.solverSettings = next;
+        this.configuration++;
+        this.changed.fire();
+    }
 
     get activeDocument(): { uri: string; version: number; syntax: 'pies' | 'python' } | undefined {
         const editor = this.editors.currentEditor || this.editors.activeEditor;
@@ -97,6 +133,13 @@ export class PiesState {
         return this.history.find(item => item.id === this.selectedResultId) || this.history[0];
     }
 
+    get latestSolveStatus(): { result: SolveResult; configurationMatches: boolean } | undefined {
+        const document = this.activeDocument;
+        if (!document) { return undefined; }
+        const entry = this.history.find(item => item.result.uri === document.uri);
+        return entry ? { result: entry.result, configurationMatches: entry.result.version === document.version && entry.configuration === this.configuration } : undefined;
+    }
+
     get resultsStale(): boolean {
         const entry = this.currentResult;
         const request = this.activeDocument;
@@ -106,6 +149,33 @@ export class PiesState {
     get analysisCurrent(): boolean {
         const request = this.activeDocument;
         return this.acceptedAnalysisSequence === this.analysisSequence && !!request && !!this.analysis && this.analysis.uri === request.uri && this.analysis.version === request.version;
+    }
+
+    /** A failed check belongs only to the exact document snapshot requested. */
+    get validationError(): string {
+        const document = this.activeDocument;
+        const failed = this.analysisErrorSnapshot;
+        return document && failed && failed.uri === document.uri && failed.version === document.version && failed.sequence === this.analysisSequence ? this.analysisError : '';
+    }
+
+    get solveError(): string {
+        const document = this.activeDocument;
+        const failed = this.solveErrorSnapshot;
+        return document && failed && failed.uri === document.uri && failed.version === document.version && failed.configuration === this.configuration ? failed.message : '';
+    }
+
+    get solveStatus(): SolveStatus {
+        return deriveSolveStatus({
+            document: this.activeDocument,
+            analysis: this.analysis,
+            analysisCurrent: this.analysisCurrent,
+            checking: this.analyzing,
+            busy: this.busy,
+            method: this.method,
+            latestSolve: this.latestSolveStatus,
+            analysisError: this.validationError,
+            solveError: this.solveError
+        });
     }
 
     /** Called immediately on an edit, before the editor contribution's debounce. */
@@ -138,9 +208,14 @@ export class PiesState {
                         this.acceptedAnalysisSequence = sequence;
                         if (this.error === this.analysisError) { this.error = ''; }
                         this.analysisError = '';
+                        this.analysisErrorSnapshot = undefined;
                     }
                 } catch (error) {
-                    if (sequence === this.analysisSequence) { this.analysisError = this.message(error); this.error = this.analysisError; }
+                    if (sequence === this.analysisSequence) {
+                        this.analysisError = this.message(error);
+                        this.analysisErrorSnapshot = { uri: request.uri, version: request.version, sequence };
+                        this.error = this.analysisError;
+                    }
                 }
             }
         } finally {
@@ -157,6 +232,7 @@ export class PiesState {
         const operation = ++this.operation;
         const configuration = this.configuration;
         this.busy = 'solve';
+        this.solveErrorSnapshot = undefined;
         this.error = '';
         this.changed.fire();
         try {
@@ -172,7 +248,11 @@ export class PiesState {
             if (!result.success) { this.error = result.message; }
             this.appendOutput(entry.name, this.output, !result.success);
         } catch (error) {
-            if (operation === this.operation) { this.error = this.message(error); this.appendOutput('Solve', this.error, true); }
+            if (operation === this.operation) {
+                this.error = this.message(error);
+                this.solveErrorSnapshot = { uri: request.uri, version: request.version, configuration, message: this.error };
+                this.appendOutput('Solve', this.error, true);
+            }
         } finally {
             if (operation === this.operation) { this.busy = undefined; }
             this.changed.fire();
@@ -183,16 +263,29 @@ export class PiesState {
         if (this.cancellationTask) { return this.cancellationTask; }
         if (!this.busy) { return Promise.resolve(); }
         const operation = ++this.operation;
+        let namespaceReset = false;
         this.cancellationTask = (async () => {
             try {
                 await this.service.cancel();
                 if (operation === this.operation) { this.output = 'Calculation stopped.'; this.appendOutput('Stopped', this.output); }
             } catch (error) {
-                if (operation === this.operation) { this.error = this.message(error); this.appliedNamespaceCode = undefined; this.appendOutput('Stop', this.error, true); }
+                if (operation === this.operation) {
+                    this.error = this.message(error);
+                    this.appliedNamespaceCode = undefined;
+                    this.symbols = [];
+                    this.configuration++;
+                    this.analysisSequence++;
+                    namespaceReset = true;
+                    this.appendOutput('Stop', this.error, true);
+                }
             } finally {
                 if (operation === this.operation) { this.busy = undefined; }
             }
-        })().finally(() => { this.cancellationTask = undefined; this.changed.fire(); });
+        })().finally(() => {
+            this.cancellationTask = undefined;
+            this.changed.fire();
+            if (namespaceReset) { return this.analyzeActive(); }
+        });
         return this.cancellationTask;
     }
 

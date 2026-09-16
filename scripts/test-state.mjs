@@ -7,11 +7,13 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const statePath = fileURLToPath(new URL('../theia-extension/lib/browser/pies-state.js', import.meta.url));
+const requireFromState = createRequire(statePath);
 let compiled;
 try { compiled = readFileSync(statePath, 'utf8'); }
 catch (error) { throw new Error('Build the extension before running state tests: yarn typecheck', { cause: error }); }
@@ -33,7 +35,7 @@ function analysisFor(request) {
         uri: request.uri, version: request.version, diagnostics: [],
         variables: [{ name: 'x', initial: 1 }, { name: 'y', initial: 1 }],
         parameters: [], functions: [], equations: [],
-        structural: { equations: 2, unknowns: 2, matched: 2, status: 'balanced' },
+        structural: { equations: 2, unknowns: 2, matched: 2, status: 'structurally_square' },
         timing: { totalMs: 1, parseMs: 1, cachedStatements: 0, statements: 2 }
     };
 }
@@ -57,7 +59,8 @@ function createHarness({ trusted = true, storage = new Map(), browser = {} } = {
         '@theia/core/lib/common/event': { Emitter },
         '@theia/editor/lib/browser': { EditorManager: class {} },
         '@theia/workspace/lib/browser/workspace-trust-service': { WorkspaceTrustService: class {} },
-        '../common/pies-protocol': { PiesService: Symbol('PiesService') }
+        '../common/pies-protocol': { PiesService: Symbol('PiesService') },
+        './pies-solve-status': requireFromState('./pies-solve-status')
     };
     vm.runInNewContext(compiled, {
         exports,
@@ -93,7 +96,7 @@ function createHarness({ trusted = true, storage = new Map(), browser = {} } = {
         cancel: async () => { calls.cancel++; }
     };
     return {
-        state, calls, documents, storage,
+        state, calls, documents, storage, solverSettingsError: exports.solverSettingsError,
         get document() { return state.editors.currentEditor.editor.document; },
         edit(text) { const document = this.document; document.text = text; document.version++; state.documentChanged(); },
         open(uri, text) { state.editors.currentEditor = editorFor(uri, text); state.documentChanged(); }
@@ -162,6 +165,7 @@ test('render getters do not materialize a 5,000-equation document', async () => 
         void h.state.analysisCurrent;
         void h.state.currentResult;
         void h.state.resultsStale;
+        void h.state.solveStatus;
         h.state.variable({ name: `x_${index}`, initial: 1 });
     }
     assert.equal(h.document.reads, 0, 'Rendering must use document metadata, not getText()');
@@ -258,6 +262,160 @@ test('editing during a solve and changing guesses mark saved results stale', asy
     await h.state.analyzeActive();
 });
 
+test('solver settings update atomically, notify once and stale results without reanalyzing', async () => {
+    const h = createHarness();
+    await h.state.analyzeActive();
+    await h.state.solve();
+    assert.equal(h.state.resultsStale, false);
+    const analysis = h.state.analysis;
+    const analyzed = h.calls.analyze.length;
+    let notifications = 0;
+    h.state.onDidChange(() => { notifications++; });
+    h.state.updateSolverSettings({ method: 'newton', tolerance: 1e-6, maxIterations: 350 });
+    assert.equal(notifications, 1);
+    assert.equal(h.state.resultsStale, true);
+    assert.equal(h.state.analysisCurrent, true, 'Solver settings do not invalidate equation checks');
+    assert.equal(h.state.analysis, analysis);
+    assert.equal(h.calls.analyze.length, analyzed);
+    h.state.updateSolverSettings({});
+    h.state.updateSolverSettings({ tolerance: 1e-6 });
+    assert.equal(notifications, 1, 'Unchanged values should not notify or invalidate history');
+    assert.equal(h.solverSettingsError({ method: 'newton', tolerance: 1e-6, maxIterations: 350 }), '');
+    await h.state.solve();
+    const request = h.calls.solve.at(-1);
+    assert.equal(request.method, 'newton');
+    assert.equal(request.tolerance, 1e-6);
+    assert.equal(request.maxIterations, 350);
+    assert.equal(h.state.resultsStale, false);
+});
+
+test('invalid solver settings reject the whole patch without notifications or stale results', async () => {
+    const h = createHarness();
+    await h.state.solve();
+    let notifications = 0;
+    h.state.onDidChange(() => { notifications++; });
+    const invalid = [
+        { method: 'other' }, { method: undefined },
+        ...[0, -1, NaN, Infinity, -Infinity, '1e-6', undefined].map(tolerance => ({ tolerance })),
+        ...[0, -1, 2.5, NaN, Infinity, '100', undefined, Number.MAX_SAFE_INTEGER + 1].map(maxIterations => ({ maxIterations }))
+    ];
+    for (const patch of invalid) {
+        const proposed = { method: 'least_squares', tolerance: 1e-8, maxIterations: 200, ...patch };
+        const message = h.solverSettingsError(proposed);
+        assert.ok(message, `Reject ${String(Object.values(patch)[0])}`);
+        assert.throws(() => h.state.updateSolverSettings({ tolerance: 1e-6, ...patch }), { message });
+        assert.equal(h.state.method, 'least_squares');
+        assert.equal(h.state.tolerance, 1e-8, 'A valid field alongside an invalid one must not be applied');
+        assert.equal(h.state.maxIterations, 200);
+        assert.equal(h.state.resultsStale, false);
+    }
+    assert.equal(notifications, 0);
+    assert.equal(h.calls.analyze.length, 0);
+});
+
+test('settings changed during a solve make its captured configuration stale', async () => {
+    const h = createHarness();
+    const pending = deferred();
+    let request;
+    h.state.service.solve = value => { request = clone(value); return pending.promise; };
+    const solving = h.state.solve(); await nextTurn();
+    h.state.updateSolverSettings({ tolerance: 1e-5 });
+    assert.equal(request.tolerance, 1e-8);
+    pending.resolve(resultFor(request));
+    await solving;
+    assert.equal(h.state.resultsStale, true);
+    assert.equal(h.state.latestSolveStatus.configurationMatches, false);
+});
+
+test('latest solve status follows the active worksheet, independent of selected history', async () => {
+    const h = createHarness();
+    await h.state.solve();
+    const first = h.state.currentResult;
+    await h.state.solve();
+    const latest = h.state.currentResult;
+    h.state.selectResult(first.id);
+    assert.equal(h.state.currentResult, first);
+    assert.equal(h.state.latestSolveStatus.result, latest.result);
+    assert.equal(h.state.latestSolveStatus.configurationMatches, true);
+    h.open(B);
+    assert.equal(h.state.latestSolveStatus, undefined, 'An unrelated worksheet must not inherit a solve status');
+    await h.state.solve();
+    h.open(A);
+    assert.equal(h.state.latestSolveStatus.result, latest.result);
+    h.edit('x = 3');
+    assert.equal(h.state.latestSolveStatus.configurationMatches, false);
+    h.open('file:///workspace/plain.py');
+    assert.equal(h.state.latestSolveStatus, undefined);
+});
+
+test('validation errors belong to the current document snapshot and clear after a successful retry', async () => {
+    const h = createHarness();
+    h.state.service.analyze = async () => { throw new Error('Analysis worker unavailable'); };
+    await h.state.analyzeActive();
+    assert.equal(h.state.validationError, 'Analysis worker unavailable');
+    h.open(B);
+    assert.equal(h.state.validationError, '');
+    await h.state.analyzeActive();
+    assert.equal(h.state.validationError, 'Analysis worker unavailable');
+    h.edit('x = 3');
+    assert.equal(h.state.validationError, '', 'Old validation errors disappear immediately when typing');
+    await h.state.analyzeActive();
+    h.state.service.analyze = async request => analysisFor(request);
+    await h.state.analyzeActive();
+    assert.equal(h.state.validationError, '');
+    assert.equal(h.state.analysisCurrent, true);
+    h.state.error = 'A Python execution error';
+    assert.equal(h.state.validationError, '', 'Execution failures are not equation-validation failures');
+});
+
+test('solve transport errors are scoped to document version and solver configuration', async () => {
+    const h = createHarness();
+    await h.state.solve();
+    h.state.service.solve = async () => { throw new Error('Execution worker unavailable'); };
+    await h.state.solve();
+    assert.equal(h.state.solveError, 'Execution worker unavailable');
+    assert.equal(h.state.history.length, 1, 'Transport failures do not fabricate a numerical result');
+    h.open(B);
+    assert.equal(h.state.solveError, '');
+    h.open(A);
+    assert.equal(h.state.solveError, 'Execution worker unavailable');
+    h.edit('x = 3');
+    assert.equal(h.state.solveError, '');
+    await h.state.solve();
+    h.state.updateSolverSettings({ method: 'newton' });
+    assert.equal(h.state.solveError, '');
+    await h.state.solve();
+    assert.equal(h.state.solveError, 'Execution worker unavailable');
+    h.state.service.solve = async request => resultFor(request);
+    await h.state.solve();
+    assert.equal(h.state.solveError, '');
+});
+
+test('shared solve status reflects automatic checks, settings and the latest solve failure', async () => {
+    const h = createHarness();
+    assert.equal(h.state.solveStatus.kind, 'checking');
+    await h.state.analyzeActive();
+    assert.equal(h.state.solveStatus.kind, 'ready');
+    assert.equal(h.state.solveStatus.canSolve, true);
+    await h.state.solve();
+    assert.equal(h.state.solveStatus.kind, 'solved');
+    h.state.updateSolverSettings({ tolerance: 1e-5 });
+    assert.equal(h.state.solveStatus.kind, 'ready', 'Changed settings require a new solve, not new equation checks');
+    h.state.service.solve = async () => { throw new Error('Worker crashed'); };
+    await h.state.solve();
+    assert.equal(h.state.solveStatus.kind, 'failed');
+    assert.equal(h.state.solveStatus.detail, 'Worker crashed');
+    h.edit('x = 3');
+    assert.equal(h.state.solveStatus.kind, 'checking');
+    h.state.service.analyze = async () => { throw new Error('Check unavailable'); };
+    await h.state.analyzeActive();
+    assert.equal(h.state.solveStatus.kind, 'invalid');
+    assert.equal(h.state.solveStatus.detail, 'Check unavailable');
+    assert.equal(h.state.solveStatus.canSolve, false);
+    h.open('file:///workspace/plain.py');
+    assert.equal(h.state.solveStatus.kind, 'no-document');
+});
+
 test('variable settings are isolated by URI and persist across state instances', async () => {
     const h = createHarness();
     h.state.updateVariable('x', { initial: 5, unit: 'm' });
@@ -340,6 +498,30 @@ test('canceled solve completion cannot overwrite a newer run or clear its busy s
     assert.equal(h.state.currentResult.result.rows[0].x, 11);
     assert.equal(h.state.resultsStale, false);
     assert.equal(h.state.busy, undefined);
+});
+
+test('forced Stop clears namespace symbols and automatically rechecks the active worksheet', async () => {
+    const h = createHarness();
+    await h.state.analyzeActive();
+    await h.state.solve();
+    h.state.appliedNamespaceCode = 'def square(x): return x*x';
+    h.state.symbols = [{ name: 'square', kind: 'function' }];
+    const pending = deferred();
+    h.state.service.solve = () => pending.promise;
+    h.state.service.cancel = async () => { throw new Error('Python stopped. Update your namespace.'); };
+    const solving = h.state.solve(); await nextTurn();
+    const checked = h.calls.analyze.length;
+    await h.state.cancel();
+    assert.equal(h.state.appliedNamespaceCode, undefined);
+    assert.equal(h.state.symbols.length, 0);
+    assert.equal(h.calls.analyze.length, checked + 1, 'The cleared namespace requires a new automatic check');
+    assert.equal(h.state.analysisCurrent, true);
+    assert.equal(h.state.resultsStale, true, 'Saved results used the namespace that was reset');
+    assert.equal(h.state.latestSolveStatus.configurationMatches, false);
+    assert.match(h.state.error, /Update your namespace/);
+    pending.resolve(resultFor(h.state.activeRequest));
+    await solving;
+    assert.equal(h.state.history.length, 1, 'Canceled completion must not replace the saved run');
 });
 
 for (const stopFails of [false, true]) {

@@ -16,6 +16,7 @@ from pies_core.runtime import Runtime
 
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class AnalysisTests(unittest.TestCase):
@@ -142,10 +143,11 @@ class RuntimeTests(unittest.TestCase):
         return self.runtime.solve({"uri": "file:///test.pies", "version": 3, "text": text, **kw})
 
     def test_linear_and_nonlinear_samples(self):
+        # Keep known numerical cases stable while users edit the example worksheets.
         for filename, expected, syntax in [("welcome.pies", {"x": 6, "y": 4}, "pies"),
                                             ("nonlinear.pies", {"x": 3, "y": 4}, "pies"),
                                             ("legacy.pies-python", {"x": 6, "y": 4}, "python")]:
-            result = self.solve((ROOT / "examples" / filename).read_text(), syntax=syntax)
+            result = self.solve((FIXTURES / filename).read_text(encoding="utf-8"), syntax=syntax)
             self.assertTrue(result["success"], result["message"])
             for name, value in expected.items():
                 self.assertAlmostEqual(result["rows"][0][name], value, places=6)
