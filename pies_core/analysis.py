@@ -226,12 +226,18 @@ class Analyzer:
             report(equations[0][0], f"System is {status.replace('_', ' ')}: {eq_count} equality equations, {var_count} unknowns, {matched} matched. Structural checks do not prove numerical solvability.", "structure", "warning")
         if inequalities:
             report(equations[0][0], "<= and >= use zero-when-satisfied hinge residuals. Structural matching counts equality equations only; feasibility is checked after solving.", "inequality-semantics", "information")
-        self._check_units(statements, parameters, metadata, report)
+        parameter_metadata = request.get("parameters") or {}
+        function_metadata = request.get("functions") or {}
+        self._check_units(statements, parameters, metadata, parameter_metadata, function_metadata, report)
         analysis = {
             "uri": request.get("uri", "untitled:pies"), "version": request.get("version", 0),
             "diagnostics": diagnostics, "variables": variables,
-            "parameters": [{"name": name, "expression": parsed.expression, "range": parameter_items[name].range} for name, parsed in parameters.items()],
+            "parameters": [{"name": name, "expression": parsed.expression, "range": parameter_items[name].range,
+                            "unit": parameter_metadata.get(name, {}).get("unit", "")} for name, parsed in parameters.items()],
             "functions": sorted(functions),
+            "functionDetails": [{"name": name, "unit": function_metadata.get(name, {}).get("unit", ""),
+                                 **({"signature": self.symbols[name]["signature"]} if name in self.symbols and "signature" in self.symbols[name] else {})}
+                                for name in sorted(functions)],
             "equations": [{"id": f"equation-{item.line}-{i}", "text": item.text, "range": item.range, "variables": sorted(set(parsed.names) & unknown_set)} for i, (item, parsed) in enumerate(equations)],
             "structural": {"equations": len(equations), "unknowns": var_count, "matched": matched, "status": status},
             "timing": {"totalMs": (time.perf_counter() - started) * 1000, "parseMs": parse_ms, "cachedStatements": cached, "statements": len(statements)},
@@ -240,8 +246,10 @@ class Analyzer:
         self.last_document = document
         return document
 
-    def _check_units(self, statements, parameters, metadata, report) -> None:
+    def _check_units(self, statements, parameters, metadata, parameter_metadata, function_metadata, report) -> None:
         units = {name: data.get("unit") for name, data in metadata.items() if data.get("unit")}
+        units.update({name: data.get("unit") for name, data in parameter_metadata.items() if data.get("unit")})
+        units.update({name: data.get("unit") for name, data in function_metadata.items() if data.get("unit")})
         units.update({name: data.get("unit") for name, data in self.symbols.items() if data.get("unit")})
         if not units:
             return
@@ -287,8 +295,12 @@ class Analyzer:
                     return left / right
                 if isinstance(node.op, ast.Pow) and isinstance(node.right, ast.Constant):
                     return left ** node.right.value
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
-                name = node.func.id
+            if isinstance(node, ast.Call):
+                name = ast.unparse(node.func)
+                if name in function_metadata and function_metadata[name].get("unit"):
+                    return known.get(name)
+                if not isinstance(node.func, ast.Name) or not node.args:
+                    return None
                 arg = unit_of(node.args[0])
                 if arg is None:
                     return None

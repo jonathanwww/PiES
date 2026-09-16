@@ -18,6 +18,9 @@ export interface VariableInfo {
     upper?: number | null;
     unit?: string;
 }
+export type ObjectKind = 'variables' | 'parameters' | 'functions';
+export interface UnitMetadata { unit?: string; }
+export interface FunctionInfo extends UnitMetadata { name: string; signature?: string; }
 export interface EquationInfo {
     id: string;
     text: string;
@@ -29,8 +32,9 @@ export interface Analysis {
     version: number;
     diagnostics: Diagnostic[];
     variables: VariableInfo[];
-    parameters: { name: string; expression: string; range: SourceRange }[];
+    parameters: { name: string; expression: string; range: SourceRange; unit?: string }[];
     functions: string[];
+    functionDetails?: FunctionInfo[];
     equations: EquationInfo[];
     structural: { equations: number; unknowns: number; matched: number; status: string };
     timing: { totalMs: number; parseMs: number; cachedStatements: number; statements: number };
@@ -41,6 +45,8 @@ export interface AnalyzeRequest {
     text: string;
     syntax?: 'pies' | 'python';
     variables?: Record<string, Partial<VariableInfo>>;
+    parameters?: Record<string, UnitMetadata>;
+    functions?: Record<string, UnitMetadata>;
 }
 export interface SolveRequest extends AnalyzeRequest {
     method?: 'least_squares' | 'newton';
@@ -63,12 +69,24 @@ export interface ExecutionResult {
     symbols: { name: string; kind: string; signature?: string }[];
     error?: string;
     variables?: Record<string, Partial<VariableInfo>>;
+    parameters?: Record<string, UnitMetadata>;
+    functions?: Record<string, UnitMetadata>;
+    /** Script-produced text; version is the source version, not the new one. */
+    document?: { uri: string; version: number; text: string; syntax?: 'pies' | 'python' };
+    results?: ResultHistoryEntry[];
+}
+export interface ResultHistoryEntry {
+    id: string;
+    name: string;
+    created: number;
+    result: SolveResult;
+    configuration?: number;
 }
 export interface PiesService {
     analyze(request: AnalyzeRequest): Promise<Analysis>;
     solve(request: SolveRequest): Promise<SolveResult>;
     cancel(): Promise<void>;
     updateNamespace(code: string): Promise<ExecutionResult>;
-    runScript(code: string, document?: AnalyzeRequest): Promise<ExecutionResult>;
+    runScript(code: string, document?: AnalyzeRequest, results?: ResultHistoryEntry[]): Promise<ExecutionResult>;
     health(): Promise<{ python: string; ready: boolean }>;
 }

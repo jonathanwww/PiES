@@ -11,7 +11,7 @@ import { DiagnosticSeverity } from '@theia/core/shared/vscode-languageserver-pro
 import * as monaco from '@theia/monaco-editor-core';
 import { Analysis } from '../common/pies-protocol';
 import { PiesState } from './pies-state';
-import { PiesWidget } from './pies-widget';
+import { PIES_PANELS, PanelKind, PiesWidget } from './pies-widget';
 import { PIES_EXAMPLE, registerPiesLanguages } from './pies-language';
 
 export namespace PiesCommands {
@@ -87,10 +87,16 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
     }
 
     async initializeLayout(_app: FrontendApplication): Promise<void> {
+        await this.ensurePanels();
         await this.openWorkbench(false);
         if (!this.editors.all.length) {
             await this.openExample();
         }
+    }
+
+    async onDidInitializeLayout(): Promise<void> {
+        // Add newly introduced panels to restored layouts as well as new ones.
+        await this.ensurePanels();
     }
 
     onStop(): void {
@@ -104,17 +110,35 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
     }
 
     registerCommands(commands: CommandRegistry): void {
-        commands.registerCommand(PiesCommands.SOLVE, { execute: () => this.state.solve(), isEnabled: () => this.hasWorksheet() });
+        commands.registerCommand(PiesCommands.SOLVE, { execute: async () => {
+            const calculation = this.state.solve();
+            await this.openPanel('results');
+            await calculation;
+        }, isEnabled: () => this.hasWorksheet() && !this.state.busy });
         commands.registerCommand(PiesCommands.STOP, { execute: () => this.state.cancel() });
         commands.registerCommand(PiesCommands.OPEN, { execute: () => this.openWorkbench() });
         commands.registerCommand(PiesCommands.NEW, { execute: () => this.newWorksheet() });
         commands.registerCommand(PiesCommands.EXAMPLE, { execute: () => this.openExample() });
+        for (const panel of PIES_PANELS) {
+            commands.registerCommand({ id: `pies.panel.${panel.kind}`, label: `Open ${panel.label}`, category: 'PiES' }, { execute: () => this.openPanel(panel.kind) });
+        }
+        commands.registerCommand({ id: 'pies.reviewScriptChanges', label: 'Review Script Changes', category: 'PiES' }, { execute: async () => {
+            const change = this.state.pendingDocumentChange;
+            if (change) {
+                const name = change.syntax === 'python' ? 'script-changes.pies-python' : 'script-changes.pies';
+                await this.openText(name, change.text, true);
+                this.state.pendingDocumentChange = undefined;
+            }
+        } });
     }
 
     registerMenus(menus: MenuModelRegistry): void {
         menus.registerSubmenu(MENU, 'PiES', { sortString: '7' });
         for (const [index, command] of [PiesCommands.SOLVE, PiesCommands.STOP, PiesCommands.OPEN, PiesCommands.NEW, PiesCommands.EXAMPLE].entries()) {
             menus.registerMenuAction([...MENU, 'actions'], { commandId: command.id, order: String(index) });
+        }
+        for (const [index, panel] of PIES_PANELS.entries()) {
+            menus.registerMenuAction([...MENU, 'views'], { commandId: `pies.panel.${panel.kind}`, order: String(index) });
         }
     }
 
@@ -304,9 +328,21 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
     }
 
     protected async openWorkbench(activate = true): Promise<void> {
-        const widget = await this.widgets.getOrCreateWidget(PiesWidget.ID);
+        await this.openPanel('objects', activate);
+    }
+
+    protected async ensurePanels(): Promise<void> {
+        for (const panel of PIES_PANELS) {
+            const widget = await this.widgets.getOrCreateWidget(panel.id);
+            if (!widget.isAttached) { await this.shell.addWidget(widget, { area: panel.area, rank: panel.rank }); }
+        }
+    }
+
+    protected async openPanel(kind: PanelKind, activate = true): Promise<void> {
+        const panel = PIES_PANELS.find(item => item.kind === kind)!;
+        const widget = await this.widgets.getOrCreateWidget(panel.id);
         if (!widget.isAttached) {
-            this.shell.addWidget(widget, { area: 'right' });
+            await this.shell.addWidget(widget, { area: panel.area, rank: panel.rank });
         }
         await this.shell.revealWidget(widget.id);
         if (activate) {
@@ -330,17 +366,19 @@ export class PiesContribution implements FrontendApplicationContribution, Comman
             uri = roots[0].resource.resolve(filename);
             let index = 2;
             while (unique && await this.files.exists(uri)) {
-                uri = roots[0].resource.resolve(`${filename.replace(/\.pies$/, '')}-${index++}.pies`);
+                const extension = filename.endsWith('.pies-python') ? '.pies-python' : '.pies';
+                uri = roots[0].resource.resolve(`${filename.slice(0, -extension.length)}-${index++}${extension}`);
             }
             if (!await this.files.exists(uri)) {
                 await this.files.createFile(uri, BinaryBuffer.fromString(text));
             }
         } else {
-            uri = new URI(`untitled:${unique ? `worksheet-${Date.now()}.pies` : filename}`);
+            const extension = filename.endsWith('.pies-python') ? '.pies-python' : '.pies';
+            uri = new URI(`untitled:${unique ? `worksheet-${Date.now()}${extension}` : filename}`);
             addText = !this.editors.all.some(editor => editor.editor.uri.toString() === uri.toString());
         }
         const editor = await this.editors.open(uri, { mode: 'activate' });
-        editor.editor.setLanguage('pies');
+        editor.editor.setLanguage(filename.endsWith('.pies-python') ? 'pies-python' : 'pies');
         if (addText && !editor.editor.document.getText()) {
             editor.editor.executeEdits([{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: text }]);
         }

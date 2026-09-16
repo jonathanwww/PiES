@@ -1,0 +1,156 @@
+{
+  "recordedAt": "2026-09-16T11:37:37.775991+00:00",
+  "python": "3.12.14 (main, Aug 25 2026, 13:50:33) [Clang 22.1.3 ]",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "gitHead": "c7c490bf67faf5cded67ed7d7967a7b2efc6db6f",
+  "gitBranch": "codex/theia-port",
+  "codeState": "Includes uncommitted backend compatibility changes; exact source hashes below.",
+  "sourceSha256": {
+    "pies_core/__init__.py": "da2263359e5c7c222939b13e0929b524fadbae7829cdb418f8f10b633331091d",
+    "pies_core/analysis.py": "5d4ebbe9a3423f736a6556f6c7308677c98c58f9707e00bc35423ffda1d0d332",
+    "pies_core/compatibility.py": "ed6cd27aefb01a7005394e8ab23d5b5101a1c574adbe099fb78f70a31aff075d",
+    "pies_core/language.py": "b563f39c5dd370d0678099b0987e450c12854b025e2c0fc0fc266fb6e4b93dbe",
+    "pies_core/runtime.py": "ef1dfbada80b4cfab2acb920baf12f508c2c5d6f1ebc77ee026131de2389a778",
+    "pies_core/server.py": "57045d9fa66819f923033ee7a6f3f1129d36b691c2b6a3f63b18312650519c0e"
+  },
+  "workload": {
+    "equations": 5000,
+    "unknowns": 5000,
+    "sparseEdges": 9999,
+    "description": "Sparse chain; one expression changes per version."
+  },
+  "runtime": {
+    "coldWallMs": 252.46358290314674,
+    "coldAnalysis": {
+      "totalMs": 236.7906249128282,
+      "parseMs": 204.37900023534894,
+      "cachedStatements": 0,
+      "statements": 5000
+    },
+    "edits": [
+      {
+        "version": 2,
+        "wallMs": 76.31974993273616,
+        "totalMs": 56.61791702732444,
+        "parseMs": 15.452916733920574,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 3,
+        "wallMs": 82.89583306759596,
+        "totalMs": 61.57383415848017,
+        "parseMs": 15.94412513077259,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 4,
+        "wallMs": 82.65375019982457,
+        "totalMs": 61.47483270615339,
+        "parseMs": 15.105916187167168,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 5,
+        "wallMs": 55.91708282008767,
+        "totalMs": 35.821791272610426,
+        "parseMs": 14.844459015876055,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 6,
+        "wallMs": 80.34441713243723,
+        "totalMs": 35.171250347048044,
+        "parseMs": 14.6934580989182,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 7,
+        "wallMs": 83.55783298611641,
+        "totalMs": 62.71420791745186,
+        "parseMs": 14.595666900277138,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 8,
+        "wallMs": 79.68204189091921,
+        "totalMs": 58.88329213485122,
+        "parseMs": 14.699541963636875,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 9,
+        "wallMs": 82.96608319506049,
+        "totalMs": 62.07899982109666,
+        "parseMs": 15.085207764059305,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 10,
+        "wallMs": 55.74845802038908,
+        "totalMs": 34.72004225477576,
+        "parseMs": 14.755124691873789,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 11,
+        "wallMs": 80.08749969303608,
+        "totalMs": 59.140459168702364,
+        "parseMs": 37.757959216833115,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 12,
+        "wallMs": 80.20079135894775,
+        "totalMs": 59.21649979427457,
+        "parseMs": 14.694083947688341,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 13,
+        "wallMs": 81.39079110696912,
+        "totalMs": 60.795292258262634,
+        "parseMs": 14.617499895393848,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 14,
+        "wallMs": 81.23854221776128,
+        "totalMs": 34.13741709664464,
+        "parseMs": 14.716833364218473,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 15,
+        "wallMs": 54.602458607405424,
+        "totalMs": 33.916957676410675,
+        "parseMs": 14.917792286723852,
+        "cachedStatements": 4999,
+        "statements": 5000
+      },
+      {
+        "version": 16,
+        "wallMs": 79.64199967682362,
+        "totalMs": 58.66208393126726,
+        "parseMs": 39.19695783406496,
+        "cachedStatements": 4999,
+        "statements": 5000
+      }
+    ],
+    "editedMedianWallMs": 80.20079135894775,
+    "editedP95WallMs": 83.55783298611641
+  },
+  "limitations": "In-process Runtime.analyze includes compatibility facades and metadata synchronization, but excludes process startup, JSON transport, editor debounce/rendering, and numerical solving."
+}

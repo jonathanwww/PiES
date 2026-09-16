@@ -15,7 +15,7 @@ yarn build
 yarn start
 ```
 
-Open **http://127.0.0.1:3000**. PiES opens the examples workspace. Use the **PiES** menu to open an example, and **F9** to solve the active worksheet. **Shift+F9** stops a solve. The PiES panel provides variables, results, plots, dependencies, and Python namespace/script tools. Live analysis works in Restricted Mode; solving and Python execution require trusting the workspace through Theia.
+Open **http://127.0.0.1:3000**. PiES opens the examples workspace. Use the **PiES** menu to open an example or any of the seven workbench panels. **F9** solves the active worksheet; **Shift+F9** stops the current calculation. Live analysis works in Restricted Mode; solving and Python execution require trusting the workspace through Theia.
 
 To use another port, set `PIES_PORT`. To select a Python environment, set `PIES_PYTHON` to its executable. The default is the repository's `.venv` created by `yarn setup:python`.
 
@@ -57,11 +57,27 @@ left == 2 * right
 
 The syntax mode is explicit. PiES does not guess whether `x = 1` is an equation or a parameter.
 
-## Python, units, and results
+## Workbench panels
 
-The Python panel's **namespace** defines functions/constants used by equations; run Update Namespace to apply changes. The **script** runs against the current `EqSys` and `Results` objects. Namespace/script execution is explicit and separate from live analysis. Treat a worksheet's Python code as a program you run locally.
+Equations use Theia's central editor. The seven independent panels can be moved and resized using Theia's docking layout, and reopened from the **PiES** menu.
 
-Variable guesses, lower/upper bounds, and units are editable in the Variables tab. Results include residual verification; a completed optimizer is not automatically reported as a successful equation solve. Result history supports comparing runs, exporting CSV, plotting, and reusing values as starting guesses.
+| Panel | Use |
+| --- | --- |
+| **Objects** | Variables, Parameters, and Functions tabs; search attributes, sort, select across pages, and edit individually or with **Update selected**. Variables support guesses, bounds, and units; parameters and functions support units. |
+| **Results** | Select, rename, or delete runs; choose columns, sort solutions, and page through rows and columns. Export all or chosen columns to CSV, or select a solution to reuse its values as initial guesses. |
+| **Plot** | Choose horizontal and vertical axes for the selected result run. |
+| **Graph** | Inspect equation–unknown connections in a bounded, searchable view. |
+| **Namespace** | Edit Python functions and constants in Monaco, then **Apply namespace** to make them available to equations. |
+| **Script** | Run Python against the current equation system and result history using a separate Monaco editor. |
+| **Output** | Read solver, script, and namespace messages; the latest 200 messages are retained until cleared. |
+
+Results include residual verification; optimizer completion alone does not count as a successful solve. Saved runs remain available for the current session and are marked when their equations or settings have changed. Object settings are stored per worksheet URI; namespace and script source are stored locally in the browser.
+
+## Python scripting
+
+Namespace and script execution is explicit and separate from live analysis. **Ctrl/⌘+Enter** applies the namespace or runs the script from its editor. Scripts receive the current `EqSys` and `Results` objects and can update metadata, edit equations, and manipulate named result entries. Script equation changes support Undo; if the worksheet changed while a script ran, its proposed changes are offered in a separate worksheet.
+
+See the [supported scripting API and examples](docs/scripting-api.md) for the available methods and compatibility boundaries. Treat a worksheet's Python code as a program you run locally.
 
 ## Large documents
 
@@ -73,7 +89,15 @@ yarn benchmark
 node scripts/generate-stress.mjs
 ```
 
-`yarn test` compiles the extension, then runs Python core, frontend state, and process bridge tests. Individual suites are available as `test:core`, `test:state`, and `test:service` (the latter two require the compiled extension).
+`yarn test` compiles the extension, then runs all five suites:
+
+- `yarn test:core` — Python parsing, analysis, numerical solving, and scripting.
+- `yarn test:state` — stale snapshots, metadata, source edits/Undo, execution, and cancellation.
+- `yarn test:objects` — bounded rendering, search, sorting, selection, and bulk editing.
+- `yarn test:results` — row/column pagination, sorting, selection, and reusable values.
+- `yarn test:service` — Python process bridge and integration smoke tests.
+
+Run `yarn typecheck` before invoking an individual suite other than `test:core`; those suites use the compiled extension. Frontend regression tests use host/model doubles and do not replace graphical application checks.
 
 The stress generator creates a worksheet for interactive testing; pass `--force` to replace the checked-in example. The Python benchmark measures cold analysis and repeated one-equation edits. The service smoke test includes worker/serialization overhead. Results and limitations are recorded in [migration notes](docs/theia-migration.md).
 

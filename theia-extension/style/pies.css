@@ -190,3 +190,20 @@
     .pies-empty { padding: 26px 5px; }
 }
 @media (max-width: 650px) { .pies-header { padding-left: 17px; padding-right: 17px; } .pies-summary { padding-left: 17px; padding-right: 17px; gap: 16px; } .pies-system-status { max-width: 110px; font-size: 10px; } .pies-content, .pies-actions { padding-left: 17px; padding-right: 17px; } .pies-actions { gap: 5px; } .pies-tabs { padding-left: 9px; padding-right: 9px; } .pies-tabs button { padding-left: 8px; padding-right: 8px; } .pies-tabs button .codicon { display: none; } .pies-button.subtle { font-size: 10px; } .pies-settings { grid-template-columns: 1fr 1fr; padding-left: 17px; padding-right: 17px; } .pies-settings label:first-child { grid-column: span 2; } }
+
+/* Independent engineering views share the same restrained workbench styling. */
+.pies-panel-heading { display: flex; align-items: center; gap: 12px; padding: 16px 18px 10px; }
+.pies-panel-heading .pies-logo { width: 36px; height: 36px; font-size: 26px; }
+.pies-panel-heading h2 { margin: 0; font-size: 18px; font-weight: 550; }
+.pies-panel-heading > div { min-width: 0; }
+.pies-panel-heading > div > span { display: block; color: var(--pies-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pies-panel-status { color: var(--pies-muted); font-size: 10px; padding: 0 18px 8px; border-bottom: 1px solid var(--pies-border); }
+.pies-panel-status b { color: var(--theia-foreground); font-weight: 500; }
+.pies-python-editor { height: 340px; min-height: 220px; border: 1px solid var(--pies-border); border-radius: 5px; overflow: hidden; resize: vertical; }
+.pies-panel .pies-python-actions { flex-wrap: wrap; }
+.pies-log section { border: 1px solid var(--pies-border); border-radius: 5px; margin-bottom: 10px; overflow: hidden; }
+.pies-log section.error { border-color: var(--theia-editorError-foreground); }
+.pies-log header { display: flex; justify-content: space-between; gap: 8px; padding: 6px 9px; background: var(--pies-surface); font-size: 10px; color: var(--pies-muted); }
+.pies-log pre { margin: 0; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.6 var(--theia-code-font-family, monospace); max-height: 400px; overflow: auto; }
+.pies-panel .pies-content { padding: 15px 16px; }
+.pies-panel .pies-actions { padding: 10px 16px; }

@@ -11,9 +11,9 @@ import threading
 import time
 import traceback
 from collections import deque
-from types import SimpleNamespace
 
 from .analysis import Analyzer, SCIENTIFIC_FUNCTIONS
+from .compatibility import EquationSystemFacade, MetadataObject, ResultsFacade
 
 
 class SolveCancelled(Exception):
@@ -38,9 +38,11 @@ class Runtime:
     def __init__(self) -> None:
         self.analyzer = Analyzer()
         self.namespace = scientific_namespace()
-        self.results = SimpleNamespace(columns=[], rows=[])
-        self.eqsys = SimpleNamespace(variables={}, parameters={}, namespace=self.namespace, equations=[])
+        self._current_request = {"uri": "untitled:pies", "version": 0, "text": ""}
+        self.results = ResultsFacade(self)
+        self.eqsys = EquationSystemFacade(self)
         self._metadata_by_uri: dict[str, dict[str, dict]] = {}
+        self._unit_metadata_by_uri: dict[str, dict[str, dict]] = {}
         self._active_uri: str | None = None
         self.cancel_event = threading.Event()
         self._state_lock = threading.Lock()
@@ -75,26 +77,29 @@ class Runtime:
         with self._state_lock:
             self._require_idle()
             request = self._with_metadata(request)
-            analysis = self.analyzer.analyze(request)
-            self._activate_document(request, analysis)
-            return analysis
+            document = self.analyzer.document(request)
+            self._activate_document(request, document)
+            return document.analysis
 
     def _remember_metadata(self) -> None:
         if self._active_uri is not None:
             stored = self._metadata_by_uri.setdefault(self._active_uri, {})
-            stored.update({name: dict(value) for name, value in self.eqsys.variables.items()})
+            stored.update(self._variable_metadata())
+            unit_metadata = self._unit_metadata_by_uri.setdefault(self._active_uri, {"parameters": {}, "functions": {}})
+            for kind in ("parameters", "functions"):
+                unit_metadata[kind].update({name: {"unit": str(value.get("unit") or "")} for name, value in getattr(self.eqsys, kind).items()})
 
-    def _activate_document(self, request: dict, analysis: dict) -> None:
+    def _variable_metadata(self) -> dict:
+        return {name: {key: value[key] for key in ("name", "initial", "lower", "upper", "unit") if key in value}
+                for name, value in self.eqsys.variables.items()}
+
+    def _activate_document(self, request: dict, document) -> None:
         """Replace the script-facing snapshot, retaining metadata only by URI."""
         self._active_uri = request.get("uri", "untitled:pies")
+        self._current_request = dict(request)
         self._metadata_by_uri[self._active_uri] = {name: dict(value) for name, value in request["variables"].items()}
-        self.eqsys.uri = self._active_uri
-        self.eqsys.version = request.get("version", 0)
-        # Removed variables disappear from EqSys, but their guesses/units stay in
-        # this document's metadata cache so undo/retyping can restore them.
-        self.eqsys.variables = {item["name"]: dict(item) for item in analysis["variables"]}
-        self.eqsys.parameters = {item["name"]: item["expression"] for item in analysis["parameters"]}
-        self.eqsys.equations = analysis["equations"]
+        self._unit_metadata_by_uri[self._active_uri] = {kind: {name: dict(value) for name, value in request.get(kind, {}).items()} for kind in ("parameters", "functions")}
+        self.eqsys._load(request, document)
         self._remember_metadata()
 
     def _with_metadata(self, request: dict) -> dict:
@@ -103,7 +108,54 @@ class Runtime:
         merged = {name: dict(value) for name, value in self._metadata_by_uri.get(uri, {}).items()}
         for name, value in (request.get("variables") or {}).items():
             merged.setdefault(name, {}).update(value)
-        return {**request, "variables": merged}
+        units = {}
+        for kind in ("parameters", "functions"):
+            units[kind] = {name: dict(value) for name, value in self._unit_metadata_by_uri.get(uri, {}).get(kind, {}).items()}
+            for name, value in (request.get(kind) or {}).items():
+                units[kind].setdefault(name, {}).update(value)
+        return {**request, "variables": merged, **units}
+
+    def _refresh_current_document(self) -> None:
+        # Do not reapply the old request's metadata over changes from scripts.
+        request = {key: value for key, value in self._current_request.items() if key not in ("variables", "parameters", "functions")}
+        request = self._with_metadata(request)
+        self._sync_symbols()
+        self._activate_document(request, self.analyzer.document(request))
+
+    def _replace_document_text(self, text: str) -> None:
+        self._current_request = {**self._current_request, "text": text}
+        self._refresh_current_document()
+
+    def _repair_script_metadata(self, previous: dict) -> list[str]:
+        """Contain invalid raw-dictionary edits so they cannot break JSON replies."""
+        errors = []
+        for kind in ("variables", "functions"):
+            collection = getattr(self.eqsys, kind)
+            if not isinstance(collection, dict):
+                collection = {name: MetadataObject(value, self.eqsys) for name, value in previous[kind].items()}
+                setattr(self.eqsys, kind, collection)
+                errors.append(f"Invalid EqSys.{kind} replacement was discarded.")
+            for name, value in list(collection.items()):
+                defaults = ({"name": name, "initial": 1.0, "lower": None, "upper": None, "unit": ""}
+                            if kind == "variables" else {"name": name, "unit": ""})
+                try:
+                    if not isinstance(name, str) or not isinstance(value, dict):
+                        raise ValueError("expected named metadata records")
+                    clean = MetadataObject(defaults, self.eqsys)
+                    clean.update({key: value[key] for key in defaults if key in value})
+                    # Keep Python-only extension attributes in memory. Wire
+                    # output projects just the declared metadata fields.
+                    if isinstance(value, MetadataObject):
+                        dict.update(value, clean)
+                    else:
+                        collection[name] = MetadataObject({**value, **clean}, self.eqsys)
+                except (TypeError, ValueError, OverflowError) as error:
+                    if not isinstance(name, str):
+                        del collection[name]
+                    else:
+                        collection[name] = MetadataObject(previous[kind].get(name, defaults), self.eqsys)
+                    errors.append(f"Invalid {kind} metadata for '{name}' was discarded: {error}.")
+        return errors
 
     def _require_idle(self) -> None:
         if self.busy:
@@ -129,12 +181,17 @@ class Runtime:
     def run_script(self, params: dict) -> dict:
         with self._state_lock:
             self._require_idle()
+            self.cancel_event.clear()
             if "document" in params and params["document"] is not None:
                 if not isinstance(params["document"], dict):
                     raise ValueError("The script document must be an analysis request.")
                 request = self._with_metadata(params["document"])
-                analysis = self.analyzer.analyze(request)
-                self._activate_document(request, analysis)
+                self._activate_document(request, self.analyzer.document(request))
+            if "results" in params:
+                self.results.import_history(params["results"])
+            original_results = self.results.export_history()
+            original_text = self.eqsys.text
+            original_metadata = {kind: {name: dict(value) for name, value in getattr(self.eqsys, kind).items()} for kind in ("variables", "functions")}
             output = io.StringIO()
             error = None
             self.namespace.update({"EqSys": self.eqsys, "Results": self.results})
@@ -142,11 +199,31 @@ class Runtime:
                 try:
                     exec(compile(params.get("code", ""), "<PiES script>", "exec"), self.namespace)
                 except Exception:
-                    error = traceback.format_exc()
-            self._remember_metadata()
-            return {"output": output.getvalue(), "symbols": self._sync_symbols(),
-                    "variables": {name: dict(value) for name, value in self.eqsys.variables.items()},
+                    error = "Script stopped; changes made before the error were retained.\n" + traceback.format_exc()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                metadata_errors = self._repair_script_metadata(original_metadata)
+                if metadata_errors:
+                    error = (error + "\n" if error else "") + " ".join(metadata_errors) + " Other script changes were retained."
+                self._remember_metadata()
+                self._refresh_current_document()
+            try:
+                exported_results = self.results.export_history()
+            except Exception as history_error:
+                self.results.import_history(original_results)
+                exported_results = original_results
+                error = (error + "\n" if error else "") + f"Result edits were discarded because they could not be exported: {history_error}. Other script changes were retained."
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                symbols = self._sync_symbols()
+            response = {"output": output.getvalue(), "symbols": symbols,
+                    "variables": self._variable_metadata(),
+                    "parameters": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.parameters.items()},
+                    "functions": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.functions.items()},
+                    "results": exported_results,
                     **({"error": error} if error else {})}
+            if self.eqsys.text != original_text:
+                response["document"] = {"uri": self.eqsys.uri, "version": self.eqsys.version, "text": self.eqsys.text,
+                                        "syntax": self._current_request.get("syntax", "pies")}
+            return response
 
     def begin_solve(self) -> None:
         with self._state_lock:
@@ -179,13 +256,12 @@ class Runtime:
         finally:
             result["elapsedMs"] = (time.perf_counter() - started) * 1000
             result["output"] = output.getvalue()
-            self.results.columns = list(result["columns"])
-            self.results.rows = list(result["rows"])
+            self.results.record_solve(result)
             with self._state_lock:
                 self.busy = False
         return result
 
-    def _parameter_runs(self, document, limit: int = 10000):
+    def _parameter_runs(self, document, limit: int = 10000, *, grid_only: bool = False):
         """Expand lists in dependency order, evaluating dependents per grid row."""
         import numpy as np
 
@@ -208,6 +284,7 @@ class Runtime:
         if len(order) != len(document.parameters):
             raise ValueError("Cyclic parameter dependencies.")
         runs = [{}]
+        grid_names = set()
         for name in order:
             expanded = []
             for row in runs:
@@ -217,6 +294,8 @@ class Runtime:
                     if values.ndim != 1:
                         raise ValueError(f"Grid '{name}' must be one-dimensional.")
                     values = values.tolist()
+                if isinstance(values, (list, tuple)):
+                    grid_names.add(name)
                 if not isinstance(values, (list, tuple)):
                     values = [values]
                 if not values:
@@ -231,7 +310,7 @@ class Runtime:
                     if len(expanded) > limit:
                         raise ValueError(f"Grid exceeds the {limit:,}-run limit.")
             runs = expanded
-        return runs
+        return [{name: value for name, value in row.items() if name in grid_names} for row in runs] if grid_only else runs
 
     def _solve(self, request: dict, result: dict) -> None:
         import numpy as np
@@ -242,7 +321,7 @@ class Runtime:
         request = self._with_metadata(request)
         document = self.analyzer.document(request)
         analysis = document.analysis
-        self._activate_document(request, analysis)
+        self._activate_document(request, document)
         errors = [item["message"] for item in analysis["diagnostics"] if item["severity"] == "error"]
         if errors:
             raise ValueError("Fix document errors before solving: " + "; ".join(errors[:5]))

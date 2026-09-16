@@ -192,7 +192,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(script["output"], "['b']\n1.0\n")
         self.assertNotIn("a", self.runtime.eqsys.parameters)
         script = self.runtime.run_script({"document": first, "code": "print(EqSys.variables['x']['initial'])"})
-        self.assertEqual(script["output"], "3\n")
+        self.assertEqual(float(script["output"].strip()), 3)
         self.assertNotIn("y", script["variables"])
         self.assertNotIn("b", self.runtime.eqsys.parameters)
 
@@ -203,7 +203,7 @@ class RuntimeTests(unittest.TestCase):
         result = self.runtime.run_script({"document": edited, "code": "print(EqSys.parameters['a'])\nprint(sorted(EqSys.variables))\nprint(EqSys.version)"})
         self.assertEqual(result["output"], "9\n['y']\n2\n")
         self.assertEqual(len(self.runtime.eqsys.equations), 1)
-        self.assertEqual(self.runtime.eqsys.equations[0]["text"], "y=a")
+        self.assertEqual(next(iter(self.runtime.eqsys.equations.values()))["text"], "y=a")
         result = self.runtime.solve(edited)
         self.assertTrue(result["success"], result["message"])
         self.assertAlmostEqual(result["rows"][0]["y"], 9)

@@ -45,7 +45,7 @@ function resultFor(request, values = { x: 6, y: 4 }) {
     };
 }
 
-function createHarness({ trusted = true, storage = new Map() } = {}) {
+function createHarness({ trusted = true, storage = new Map(), browser = {} } = {}) {
     class Emitter {
         listeners = new Set();
         event = listener => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; };
@@ -66,7 +66,8 @@ function createHarness({ trusted = true, storage = new Map() } = {}) {
             return dependencies[name];
         },
         localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-        Error, console, setTimeout, clearTimeout
+        Error, console, setTimeout: browser.setTimeout || setTimeout, clearTimeout,
+        Blob: browser.Blob || Blob, URL: browser.URL || URL, document: browser.document
     }, { filename: statePath });
     const state = new exports.PiesState();
     const calls = { analyze: [], solve: [], script: [], namespace: [], cancel: 0, trust: 0 };
@@ -75,11 +76,14 @@ function createHarness({ trusted = true, storage = new Map() } = {}) {
         if (documents.has(uri)) { return documents.get(uri); }
         const document = { version: 1, text, reads: 0, getText() { this.reads++; return this.text; } };
         const path = new URL(uri).pathname;
-        const editor = { isDisposed: false, editor: { uri: { toString: () => uri, path: { toString: () => path, base: path.split('/').at(-1) } }, document } };
+        const editor = { isDisposed: false, editor: { uri: { toString: () => uri, path: { toString: () => path, base: path.split('/').at(-1) } }, document,
+            executeEdits(edits) { document.lastEdits = clone(edits); document.text = edits[0].newText; document.version++; state.documentChanged(); }
+        } };
         documents.set(uri, editor);
         return editor;
     };
     state.editors = { currentEditor: editorFor(A) };
+    Object.defineProperty(state.editors, 'all', { get: () => [...documents.values()] });
     state.trust = { requestWorkspaceTrust: async () => { calls.trust++; return trusted; } };
     state.service = {
         analyze: async request => { calls.analyze.push(clone(request)); return analysisFor(request); },
@@ -93,6 +97,56 @@ function createHarness({ trusted = true, storage = new Map() } = {}) {
         get document() { return state.editors.currentEditor.editor.document; },
         edit(text) { const document = this.document; document.text = text; document.version++; state.documentChanged(); },
         open(uri, text) { state.editors.currentEditor = editorFor(uri, text); state.documentChanged(); }
+    };
+}
+
+/**
+ * Model-level undo semantics, including the open edit group that Monaco keeps
+ * between undo stops. This lets assertions inspect restored document content,
+ * rather than merely counting calls to the API used by PiesState.
+ */
+function attachUndoModel(h, uri = A) {
+    const editor = h.documents.get(uri).editor;
+    const document = editor.document;
+    const undo = [], redo = [];
+    let open;
+    const assign = text => { document.text = text; document.version++; h.state.documentChanged(); };
+    const close = () => { if (open) { undo.push(open); open = undefined; } };
+    const replace = text => {
+        if (!open) { open = { before: document.text, after: text }; }
+        else { open.after = text; }
+        redo.length = 0;
+        assign(text);
+    };
+    const range = () => {
+        const lines = document.text.split(/\r\n|\n|\r/);
+        return { startLineNumber: 1, startColumn: 1, endLineNumber: lines.length, endColumn: lines.at(-1).length + 1 };
+    };
+    document.textEditorModel = {
+        getFullModelRange: range,
+        pushStackElement: close,
+        pushEditOperations(_selection, edits, cursorState) {
+            assert.equal(edits.length, 1, 'Replace the source as one model edit');
+            assert.deepEqual(clone(edits[0].range), range(), 'Use the model’s full UTF-16 range');
+            replace(edits[0].text);
+            return cursorState([]);
+        },
+        applyEdits() { assert.fail('Direct applyEdits bypasses the undo stack'); }
+    };
+    editor.executeEdits = () => assert.fail('A model-backed source must not use the visible editor fallback');
+    return {
+        type: replace,
+        undo() {
+            close();
+            const entry = undo.pop();
+            assert.ok(entry, 'An undo entry should exist');
+            redo.push(entry); assign(entry.before);
+        },
+        redo() {
+            const entry = redo.pop();
+            assert.ok(entry, 'A redo entry should exist');
+            undo.push(entry); assign(entry.after);
+        }
     };
 }
 
@@ -288,6 +342,52 @@ test('canceled solve completion cannot overwrite a newer run or clear its busy s
     assert.equal(h.state.busy, undefined);
 });
 
+for (const stopFails of [false, true]) {
+    test(`repeated Stop shares one ${stopFails ? 'failed' : 'successful'} cancellation and leaves the next solve protected`, async () => {
+        const h = createHarness();
+        const requests = [], stopping = deferred();
+        h.state.appliedNamespaceCode = 'previous namespace';
+        h.state.service.solve = request => {
+            const item = { request: clone(request), ...deferred() };
+            requests.push(item); return item.promise;
+        };
+        h.state.service.cancel = () => { h.calls.cancel++; return stopping.promise; };
+        const firstRun = h.state.solve(); await nextTurn();
+        const firstStop = h.state.cancel(), secondStop = h.state.cancel();
+        assert.equal(firstStop, secondStop, 'Repeated Stop must join the existing cancellation');
+        assert.equal(h.calls.cancel, 1);
+        assert.equal(h.state.busy, 'solve', 'The execution stays busy until Stop settles');
+        await h.state.solve();
+        assert.equal(requests.length, 1, 'Do not start another execution during cancellation');
+        if (stopFails) { stopping.reject(new Error('Python stopped. Update your namespace.')); }
+        else { stopping.resolve(); }
+        await Promise.all([firstStop, secondStop]);
+        assert.equal(h.state.busy, undefined);
+        if (stopFails) {
+            assert.equal(h.state.appliedNamespaceCode, undefined, 'A worker reset invalidates the applied namespace');
+            assert.match(h.state.error, /Update your namespace/);
+            assert.equal(h.state.logs.at(-1).error, true);
+        }
+        else { assert.equal(h.state.output, 'Calculation stopped.'); }
+
+        h.edit('x = 42');
+        const nextRun = h.state.solve(); await nextTurn();
+        assert.equal(requests.length, 2);
+        requests[0].reject(new Error('Late completion of the canceled operation'));
+        await firstRun;
+        assert.equal(h.state.busy, 'solve', 'The old operation cannot clear a newer busy state');
+        assert.equal(h.state.error, '', 'The old operation cannot overwrite the new run’s status');
+        assert.equal(h.state.history.length, 0);
+        requests[1].resolve(resultFor(requests[1].request, { x: 42 }));
+        await nextRun;
+        assert.equal(h.state.currentResult.result.rows[0].x, 42);
+        assert.equal(h.state.history.length, 1);
+        assert.equal(h.state.busy, undefined);
+        await h.state.cancel();
+        assert.equal(h.calls.cancel, 1, 'Stop while idle must not reach the service');
+    });
+}
+
 for (const [method, serviceMethod] of [['runScript', 'runScript'], ['updateNamespace', 'updateNamespace']]) {
     test(`canceled ${method} completion cannot replace output, symbols or variable metadata`, async () => {
         const h = createHarness();
@@ -323,4 +423,211 @@ test('simultaneous solve requests awaiting trust start only one execution', asyn
     calculation.resolve(resultFor(h.calls.solve[0]));
     await Promise.all([first, second]);
     assert.equal(h.state.history.length, 1);
+});
+
+test('bulk metadata updates 5,000 objects with one analysis request and persists all kinds per URI', async () => {
+    const h = createHarness();
+    const names = Array.from({ length: 5000 }, (_, i) => `x_${i}`);
+    h.state.updateObjects('variables', names, { initial: 3, lower: 0, unit: 'm' });
+    await nextTurn();
+    assert.equal(h.calls.analyze.length, 1);
+    assert.equal(Object.keys(h.calls.analyze[0].variables).length, 5000);
+    assert.equal(h.state.objectMetadata('variables', 'x_4999').initial, 3);
+    h.state.updateObjects('parameters', ['length'], { unit: 'm' });
+    await nextTurn();
+    h.state.updateObjects('functions', ['distance'], { unit: 'm' });
+    await nextTurn();
+    h.open(B);
+    assert.equal(h.state.objectMetadata('parameters', 'length').unit, undefined);
+    const restored = createHarness({ storage: h.storage });
+    assert.equal(restored.state.objectMetadata('functions', 'distance').unit, 'm');
+    assert.equal(restored.state.activeRequest.parameters.length.unit, 'm');
+});
+
+test('the non-Monaco editor fallback updates the original source after switching views', async () => {
+    const h = createHarness();
+    const pending = deferred();
+    h.state.service.runScript = () => pending.promise;
+    const run = h.state.runScript(); await nextTurn();
+    h.open(B);
+    pending.resolve({ output: 'Updated', symbols: [], document: { uri: A, version: 1, text: 'x = 5\ny = 7' } });
+    await run;
+    assert.equal(h.documents.get(A).editor.document.text, 'x = 5\ny = 7');
+    assert.equal(h.documents.get(A).editor.document.lastEdits.length, 1);
+    assert.equal(h.document.text, initialText);
+});
+
+for (const hidden of [false, true]) {
+    test(`script replacement in a ${hidden ? 'hidden' : 'visible'} Monaco source is one undo group separate from surrounding typing`, async () => {
+        const h = createHarness();
+        const model = attachUndoModel(h);
+        const source = h.document;
+        const typedBefore = initialText + '\r\n# Temperature 🧮';
+        const proposed = 'x = 5\r\ny = 7\r\n# Updated 🧮';
+        const typedAfter = proposed + '\r\n# Continued typing';
+        model.type(typedBefore); // Deliberately leave this undo group open.
+        const version = source.version;
+        const pending = deferred();
+        h.state.service.runScript = () => pending.promise;
+        const run = h.state.runScript(); await nextTurn();
+        if (hidden) { h.open(B); }
+        pending.resolve({ output: 'Updated', symbols: [], document: { uri: A, version, text: proposed } });
+        await run;
+        assert.equal(source.text, proposed);
+        assert.equal(h.state.pendingDocumentChange, undefined);
+        model.type(typedAfter);
+        model.undo(); assert.equal(source.text, proposed, 'Undo subsequent typing independently');
+        model.undo(); assert.equal(source.text, typedBefore, 'One Undo restores the entire pre-script source');
+        model.undo(); assert.equal(source.text, initialText, 'Earlier typing remains a separate undo step');
+        model.redo(); assert.equal(source.text, typedBefore);
+        model.redo(); assert.equal(source.text, proposed, 'One Redo restores the entire script replacement');
+        model.redo(); assert.equal(source.text, typedAfter);
+        if (hidden) { assert.equal(h.document.text, initialText, 'The foreground worksheet is untouched'); }
+    });
+}
+
+test('a conflicted script proposal does not enter the Monaco source undo history', async () => {
+    const h = createHarness();
+    const model = attachUndoModel(h);
+    const pending = deferred();
+    h.state.service.runScript = () => pending.promise;
+    const run = h.state.runScript(); await nextTurn();
+    model.type('x = 99');
+    pending.resolve({ output: '', symbols: [], document: { uri: A, version: 1, text: 'x = 5' } });
+    await run;
+    assert.equal(h.document.text, 'x = 99');
+    assert.equal(h.state.pendingDocumentChange.text, 'x = 5');
+    model.undo(); assert.equal(h.document.text, initialText, 'Undo removes only the user’s edit');
+    model.redo(); assert.equal(h.document.text, 'x = 99', 'Redo must not apply the rejected proposal');
+});
+
+test('script source conflicts retain proposed changes and preserve newer user edits', async () => {
+    const h = createHarness();
+    const pending = deferred();
+    h.state.service.runScript = () => pending.promise;
+    const run = h.state.runScript(); await nextTurn();
+    h.edit('x = 99');
+    pending.resolve({ output: 'Updated', symbols: [], document: { uri: A, version: 1, text: 'x = 5' } });
+    await run;
+    assert.equal(h.document.text, 'x = 99');
+    assert.equal(h.state.pendingDocumentChange.text, 'x = 5');
+    assert.match(h.state.error, /worksheet changed/i);
+});
+
+test('scripts round-trip result history, partial source changes and errors together', async () => {
+    const h = createHarness();
+    await h.state.solve();
+    const original = clone(h.state.history[0]);
+    h.state.service.runScript = async (code, document, entries) => {
+        assert.equal(entries[0].id, original.id);
+        return { output: 'Before failure', error: 'Later statement failed', symbols: [],
+            document: { uri: A, version: document.version, text: 'x = 3' },
+            results: [{ ...original, name: 'Renamed in Python' }],
+            parameters: { scale: { unit: 'm' } } };
+    };
+    await h.state.runScript();
+    assert.equal(h.document.text, 'x = 3');
+    assert.equal(h.state.history[0].name, 'Renamed in Python');
+    assert.equal(h.state.objectMetadata('parameters', 'scale').unit, 'm');
+    assert.match(h.state.error, /Later statement failed/);
+    assert.equal(h.state.logs.at(-1).error, true);
+});
+
+test('concurrent manual metadata wins over a late script response', async () => {
+    const h = createHarness();
+    h.state.updateObjects('variables', ['x'], { initial: 1 }); await nextTurn();
+    const pending = deferred();
+    h.state.service.runScript = () => pending.promise;
+    const run = h.state.runScript(); await nextTurn();
+    h.state.updateObjects('variables', ['x'], { initial: 99 });
+    pending.resolve({ output: '', symbols: [], variables: { x: { initial: 5, unit: 'm' } } });
+    await run;
+    assert.equal(h.state.objectMetadata('variables', 'x').initial, 99);
+    assert.equal(h.state.objectMetadata('variables', 'x').unit, 'm');
+});
+
+test('history does not silently discard older runs and output accumulates until cleared', async () => {
+    const h = createHarness();
+    for (let i = 0; i < 25; i++) { await h.state.solve(); }
+    assert.equal(h.state.history.length, 25);
+    assert.equal(h.state.logs.length, 25);
+    h.state.clearOutput();
+    assert.equal(h.state.logs.length, 0);
+    assert.equal(h.state.history.length, 25);
+});
+
+test('CSV exports chosen or all columns across the complete selected run with correct quoting', async () => {
+    const blobs = new Map();
+    const downloads = [], cleanup = [], revoked = [];
+    let nextUrl = 0;
+    const h = createHarness({ browser: {
+        // Use a real Blob so byte encoding and the MIME type are exercised.
+        Blob,
+        URL: {
+            createObjectURL(blob) {
+                const url = `blob:pies-export-${++nextUrl}`;
+                blobs.set(url, blob);
+                return url;
+            },
+            revokeObjectURL(url) { revoked.push(url); blobs.delete(url); }
+        },
+        document: {
+            createElement(tag) {
+                assert.equal(tag, 'a');
+                return { href: '', download: '', click() {
+                    assert.ok(blobs.has(this.href), 'Download must refer to a live result Blob');
+                    downloads.push({ href: this.href, filename: this.download });
+                } };
+            }
+        },
+        setTimeout(callback, milliseconds) { cleanup.push({ callback, milliseconds }); return cleanup.length; }
+    } });
+    const valueColumn = 'velocity, m/s';
+    const textColumn = 'operator "note"';
+    const labels = ['comma, text', 'say "hello"', 'two\nlines', 'CRLF\r\ninside', '', 'Δ pressure ⚙'];
+    const quotedLabels = ['"comma, text"', '"say ""hello"""', '"two\nlines"', '"CRLF\r\ninside"', '""', '"Δ pressure ⚙"'];
+    // Seventy-three rows exceeds even the table's largest 50-row page. The
+    // scrambled values make accidental sorting or truncation visible.
+    const rows = Array.from({ length: 73 }, (_, index) => ({
+        [valueColumn]: (index * 7) % 73,
+        [textColumn]: labels[index] ?? `row ${index}`,
+        ...(index === 72 ? { unused: 0 } : {})
+    }));
+    const result = { ...resultFor(h.state.activeRequest), columns: [valueColumn, textColumn, 'unused'], rows };
+    h.state.history = [
+        { id: 'newest', name: 'Different run', created: 2, configuration: 0, result: resultFor(h.state.activeRequest, { unrelated: 9999 }) },
+        { id: 'selected', name: 'Sweep "quoted" / final', created: 1, configuration: 0, result }
+    ];
+    h.state.selectResult('selected');
+
+    // Explicit column order is honored; unknown column names are ignored.
+    h.state.exportCsv([textColumn, 'not-in-this-run', valueColumn]);
+    assert.equal(downloads.length, 1);
+    assert.equal(downloads[0].filename, 'Sweep--quoted----final.csv');
+    const chosenBlob = blobs.get(downloads[0].href);
+    assert.equal(chosenBlob.type, 'text/csv;charset=utf-8;');
+    const expectedChosen = ['"operator ""note""","velocity, m/s"', ...rows.map((row, index) =>
+        `${quotedLabels[index] ?? `"row ${index}"`},"${row[valueColumn]}"`
+    )].join('\r\n');
+    assert.equal(await chosenBlob.text(), expectedChosen, 'Chosen-column export must retain every row and its original order');
+
+    h.state.exportCsv();
+    assert.equal(downloads.length, 2);
+    const expectedAll = ['"velocity, m/s","operator ""note""","unused"', ...rows.map((row, index) =>
+        `"${row[valueColumn]}",${quotedLabels[index] ?? `"row ${index}"`},${index === 72 ? '"0"' : '""'}`
+    )].join('\r\n');
+    assert.equal(await blobs.get(downloads[1].href).text(), expectedAll, 'Full export must use source-column order and preserve empty/zero cells');
+    assert.equal(cleanup.length, 2);
+    assert.equal(revoked.length, 0, 'URLs must remain available when the download starts');
+    for (const timer of cleanup) {
+        assert.ok(timer.milliseconds > 0);
+        timer.callback();
+    }
+    assert.deepEqual(revoked, downloads.map(download => download.href));
+    assert.equal(blobs.size, 0, 'Completed download URLs should be released');
+
+    h.state.history = [];
+    h.state.selectedResultId = undefined;
+    h.state.exportCsv();
+    assert.equal(downloads.length, 2, 'No result should mean no download');
 });
