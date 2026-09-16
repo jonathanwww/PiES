@@ -1,0 +1,4 @@
+# Solve all three loads, then plot right against load.
+load := [100, 200, 300]
+left + right = load
+left = 2 * right

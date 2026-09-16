@@ -1,0 +1,22 @@
+{
+  "python": "3.12.14",
+  "platform": "macOS-26.5.2-arm64-arm-64bit",
+  "equations": 5000,
+  "unknowns": 5000,
+  "sparseEdges": 9999,
+  "cold": {
+    "wallMs": 227.69879130646586,
+    "totalMs": 227.22591692581773,
+    "parseMs": 198.34133284166455,
+    "cachedStatements": 0,
+    "statements": 5000
+  },
+  "singleExpressionEdits": {
+    "count": 15,
+    "medianWallMs": 54.08279225230217,
+    "p95WallMs": 67.39662494510412,
+    "maxWallMs": 67.39662494510412,
+    "cachedStatementsPerEdit": 4999
+  },
+  "limitations": "Measures local Python analysis only; excludes startup, editor debounce, transport, rendering, and numerical solving. Full document scans and structural matching remain linear/sparse per snapshot; only statement parsing is cached."
+}

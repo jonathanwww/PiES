@@ -1,94 +1,92 @@
-# Python-integrated Equation Solver
-Solves linear and non-linear systems of equations
+# PiES — engineering equations in Eclipse Theia
 
+PiES is an equation workbench built on **Eclipse Theia 1.75**, with a separate Python analysis and numerical execution service. Write equations, inspect unknowns and parameters, set guesses/bounds/units, solve parameter sweeps, plot results, and use Python functions in the same workspace.
 
+The original Qt application remains in `app.py`, `view/`, `controller/`, and `eqsys/`. The Theia application does **not** import Qt or use the old line counters. See [the original documentation](docs/legacy-qt.md) and [migration notes](docs/theia-migration.md).
 
-# Installation
+## Quick start
 
-1. Clone the repository:
+Requirements: **Node.js 22.12 or newer** (24 recommended), **Yarn Classic 1.22**, and **Python 3.10 or newer**. Native dependencies may require the platform's development tools (Xcode Command Line Tools on macOS; a C/C++ toolchain on Linux/Windows).
 
-git clone https://github.com/jonathanwww/equation-solver.git
+```sh
+yarn install
+yarn setup:python
+yarn build
+yarn start
+```
 
-2. Install the dependencies:
+Open **http://127.0.0.1:3000**. PiES opens the examples workspace. Use the **PiES** menu to open an example, and **F9** to solve the active worksheet. **Shift+F9** stops a solve. The PiES panel provides variables, results, plots, dependencies, and Python namespace/script tools. Live analysis works in Restricted Mode; solving and Python execution require trusting the workspace through Theia.
 
-pip install -r requirements.txt
+To use another port, set `PIES_PORT`. To select a Python environment, set `PIES_PYTHON` to its executable. The default is the repository's `.venv` created by `yarn setup:python`.
 
-# Usage
-Run the app: python main.py
+### Desktop target
 
-## How does it work?
-The equation editor is connected to an equation system.
+```sh
+yarn build:desktop
+yarn start:desktop
+```
 
-The equation system is an object which consists of five things:
+The desktop and browser targets use the same PiES extension and local Python core. These commands run a development Electron application; they do not create signed installers. The desktop build passes, but its graphical launch still needs verification outside the development sandbox; see [verification notes](docs/theia-migration.md#verification). A browser deployment still needs a Python backend. The provided launcher binds to localhost: this is a local development application, not an authenticated multi-user hosting configuration.
 
-    a set of equations
-    a set of parameters
-    a set of variables
-    a set of functions
-    a namespace
+## Worksheet syntax
 
-    * The equation system cannot contain duplicate equations or redeclared parameters.
+Use `.pies` for the equation notation:
 
-## What are the different objects?
+```text
+# Parameters use :=; equations use =.
+load := 120
+left + right = load
+left = 2 * right
+```
 
-#### Equations:
-    A valid equation has a comparison =, !=, <=, >=, <, > and evaluates to a numeric value (int/float/complex)
-    The equation is written with python syntax, and any object in the namespace can be referenced
+Names not defined as parameters or in the namespace become unknowns. Expressions support Python arithmetic, function calls, and indexing of known namespace values; unknowns are scalar symbols. Bracketed expressions may span lines. A list-valued parameter creates a Cartesian parameter sweep:
 
-#### Parameters: attributes(unit)
-    A valid parameter evaluates to a string, numeric value or a list of any of those.
-    If the parameter evaluates to a list, it will be used as a grid which is solved over.
+```text
+load := [100, 200, 300]
+left + right = load
+left = 2 * right
+```
 
-#### Variables: attributes(x0, lb, ub, unit)
-    The free variables in the system.
-    Any name defined in the equations is a variable, if it's not occupied by the namespace or a parameter.
-    If you reference an empty list like so; x[n], it will also be turned into a variable
+Existing worksheets using Python assignment/comparison notation should use `.pies-python`:
 
-#### Functions: attributes(unit)
-    The functions which is used in the equations
-	
-** Units are used for validation
+```python
+load = [100, 200, 300]
+left + right == load
+left == 2 * right
+```
 
+The syntax mode is explicit. PiES does not guess whether `x = 1` is an equation or a parameter.
 
-## What's special about the equation window?
-We swap the operators in the equation window to make it more intuitive for you:
+## Python, units, and results
 
-	Python's = is swapped for :=
-	Python's == is swapped for =
-	
-#### It means that under the hood an equation is actually just a comparison expression:
-    a-1=b+1 is a python expression on the form: a-1==b+1
+The Python panel's **namespace** defines functions/constants used by equations; run Update Namespace to apply changes. The **script** runs against the current `EqSys` and `Results` objects. Namespace/script execution is explicit and separate from live analysis. Treat a worksheet's Python code as a program you run locally.
 
-#### And a parameter is actually just an assignment:
-    a:=1+func() is a python assignment on the form: a=1+func()
+Variable guesses, lower/upper bounds, and units are editable in the Variables tab. Results include residual verification; a completed optimizer is not automatically reported as a successful equation solve. Result history supports comparing runs, exporting CSV, plotting, and reusing values as starting guesses.
 
-#### Other than that, there is a few limits to the equation window:
-    - Each line is parsed independently, so you cannot have multi line code
-    - a line must consist solely of one of the below objects:
-        a comment
-        an assignment (Parameter)
-        an expression (Equation)
-        a function (which outputs ...?)
-        a list (of expressions)
-            a list comp (of expressions)
-            a variable (referring to a list of expressions)
+## Large documents
 
-## What is the namespace?
-In here you can define objects, such as functions, lists, values etc, which you can use in the equation window.
+The live analyzer targets **at least 5,000 equations**. It analyzes versioned document snapshots outside the UI process, caches parsed statements, and uses sparse graph matching. The client debounces edits, queues only the newest pending snapshot, and rejects stale diagnostics. Tables paginate, diagnostics are capped in the editor, and graph drawing is bounded independently of total system size.
 
-For example, you can define a=[a-1==2, b+1==3] in the namespace window, and insert it into python window with a.
+```sh
+yarn test
+yarn benchmark
+node scripts/generate-stress.mjs
+```
 
-The namespace is controlled by the namespace window.
+`yarn test` compiles the extension, then runs Python core, frontend state, and process bridge tests. Individual suites are available as `test:core`, `test:state`, and `test:service` (the latter two require the compiled extension).
 
+The stress generator creates a worksheet for interactive testing; pass `--force` to replace the checked-in example. The Python benchmark measures cold analysis and repeated one-equation edits. The service smoke test includes worker/serialization overhead. Results and limitations are recorded in [migration notes](docs/theia-migration.md).
 
-## How does solve work?
-All equations is sent to the solver and evaluated in the order specified by the blocking heuristic.
+## Repository layout
 
-The evaluation happens in a namespace which consists of the namespace from the namespace window and the parameters defined in the equation system.
+| Path | Responsibility |
+| --- | --- |
+| `browser-app/`, `electron-app/` | Theia application targets |
+| `theia-extension/src/browser/` | Native Theia/Monaco language integration and engineering panels |
+| `theia-extension/src/node/` | Per-connection Python process bridge, cancellation, lifecycle |
+| `theia-extension/src/common/` | Typed UI/backend protocol |
+| `pies_core/` | Qt-free parsing, analysis, runtime, and solver |
+| `examples/` | Canonical and legacy worksheets and Python namespace example |
+| `tests/` | Numerical, language, and regression tests |
 
-	- blocking
-	- differential equation solver
-	- complex numbers
-	- residual transform
-	- picking a solver
-	- inequalities
+The editor currently connects to PiES through Theia's typed RPC service. It uses native Monaco language providers and Theia's Problems view; it does not claim to implement LSP. The Python core is independent of the editor and can be wrapped in LSP later without changing the solver.

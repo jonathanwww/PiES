@@ -1,0 +1,42 @@
+{
+  "name": "@pies/browser",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node ../scripts/prepare-target.mjs browser && theia build --mode development && node ../scripts/refresh-native-binaries.mjs browser",
+    "start": "theia start"
+  },
+  "dependencies": {
+    "@pies/theia-extension": "1.0.0",
+    "@theia/core": "1.75.0",
+    "@theia/editor": "1.75.0",
+    "@theia/filesystem": "1.75.0",
+    "@theia/markers": "1.75.0",
+    "@theia/messages": "1.75.0",
+    "@theia/monaco": "1.75.0",
+    "@theia/navigator": "1.75.0",
+    "@theia/preferences": "1.75.0",
+    "@theia/workspace": "1.75.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@theia/file-search": "1.75.0",
+    "@theia/search-in-workspace": "1.75.0"
+  },
+  "theia": {
+    "target": "browser",
+    "frontend": {
+      "config": {
+        "applicationName": "PiES",
+        "defaultTheme": "dark",
+        "defaultIconTheme": "theia-file-icons",
+        "preferences": {
+          "editor.fontSize": 14,
+          "editor.minimap.enabled": false,
+          "workbench.startupEditor": "none",
+          "files.autoSave": "afterDelay",
+          "files.autoSaveDelay": 1000
+        }
+      }
+    }
+  }
+}

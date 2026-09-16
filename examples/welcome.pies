@@ -1,0 +1,12 @@
+# Welcome to PiES
+# Equations use =. Parameters use :=. Press F9 to solve.
+
+total := 10
+difference := 2
+
+x + y = total
+x - y = difference
+
+# Expected solution: x = 6, y = 4.
+# Set initial guesses and bounds in the Variables tab.
+# Shift+F9 stops a running solver.

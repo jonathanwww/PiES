@@ -1,0 +1,6 @@
+# Qt-free Python service for the Theia desktop/browser workbench.
+numpy>=1.26,<3
+scipy>=1.12,<2
+pint>=0.23,<1
+# Engineering property functions are available to explicit namespace scripts.
+CoolProp>=6.6,<9

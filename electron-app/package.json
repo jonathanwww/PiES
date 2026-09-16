@@ -1,0 +1,55 @@
+{
+  "name": "@pies/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "productName": "PiES",
+  "main": "lib/backend/electron-main.js",
+  "scripts": {
+    "build": "node ../scripts/prepare-target.mjs electron && theia build --mode development && node ../scripts/refresh-native-binaries.mjs electron",
+    "start": "node ../scripts/prepare-target.mjs electron && theia start"
+  },
+  "dependencies": {
+    "@pies/theia-extension": "1.0.0",
+    "@theia/core": "1.75.0",
+    "@theia/editor": "1.75.0",
+    "@theia/electron": "1.75.0",
+    "@theia/filesystem": "1.75.0",
+    "@theia/markers": "1.75.0",
+    "@theia/messages": "1.75.0",
+    "@theia/monaco": "1.75.0",
+    "@theia/navigator": "1.75.0",
+    "@theia/preferences": "1.75.0",
+    "@theia/workspace": "1.75.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@theia/file-search": "1.75.0",
+    "@theia/search-in-workspace": "1.75.0"
+  },
+  "devDependencies": {
+    "electron": "42.8.1"
+  },
+  "theia": {
+    "target": "electron",
+    "frontend": {
+      "config": {
+        "applicationName": "PiES",
+        "defaultTheme": "dark",
+        "defaultIconTheme": "theia-file-icons",
+        "electron": {
+          "appUserModelId": "org.pies.desktop",
+          "windowOptions": {
+            "minWidth": 900,
+            "minHeight": 600
+          }
+        },
+        "preferences": {
+          "editor.fontSize": 14,
+          "editor.minimap.enabled": false,
+          "workbench.startupEditor": "none",
+          "files.autoSave": "afterDelay",
+          "files.autoSaveDelay": 1000
+        }
+      }
+    }
+  }
+}

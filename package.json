@@ -1,0 +1,23 @@
+{
+  "name": "pies-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": ["theia-extension", "browser-app", "electron-app"],
+  "engines": { "node": ">=22.12.0", "yarn": "^1.22.0" },
+  "packageManager": "yarn@1.22.22",
+  "scripts": {
+    "build": "yarn workspace @pies/theia-extension build && yarn workspace @pies/browser build",
+    "start": "node scripts/start.mjs browser",
+    "build:desktop": "yarn workspace @pies/theia-extension build && yarn workspace @pies/desktop build",
+    "start:desktop": "node scripts/start.mjs electron",
+    "test": "yarn typecheck && yarn test:core && yarn test:state && yarn test:service",
+    "test:core": "node scripts/python.mjs -m unittest discover -s tests -v",
+    "test:state": "node scripts/test-state.mjs",
+    "test:service": "node scripts/smoke-service.mjs",
+    "benchmark": "node scripts/python.mjs scripts/benchmark_analysis.py",
+    "setup:python": "node scripts/setup-python.mjs",
+    "typecheck": "yarn workspace @pies/theia-extension build"
+  },
+  "devDependencies": { "@theia/cli": "1.75.0", "typescript": "~5.9.3", "@types/node": "^22.0.0" },
+  "resolutions": { "@theia/core": "1.75.0" }
+}

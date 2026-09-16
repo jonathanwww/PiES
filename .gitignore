@@ -1,2 +1,17 @@
 /.venv/
 **.pyc
+node_modules/
+theia-extension/lib/
+browser-app/lib/
+browser-app/src-gen/
+browser-app/esbuild.mjs
+browser-app/gen-esbuild.*.mjs
+electron-app/lib/
+electron-app/src-gen/
+electron-app/esbuild.mjs
+electron-app/gen-esbuild.*.mjs
+.pies-data/
+.pytest_cache/
+__pycache__/
+*.log
+.DS_Store

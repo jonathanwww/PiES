@@ -1,0 +1,8 @@
+# Compatibility mode: Python assignment defines a parameter;
+# == defines an equation. The extension selects this dialect explicitly.
+
+total = 10
+difference = 2
+
+x + y == total
+x - y == difference
