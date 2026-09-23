@@ -6,7 +6,7 @@ export interface SolveStatusInput {
     analysis?: Analysis;
     analysisCurrent: boolean;
     checking: boolean;
-    busy?: 'solve' | 'namespace' | 'script';
+    busy?: 'solve' | 'namespace' | 'script' | 'project';
     method?: 'least_squares' | 'newton';
     /** Latest solve for this worksheet, independent of the selected history entry. */
     latestSolve?: { result: SolveResult; configurationMatches: boolean };
@@ -52,7 +52,7 @@ export function deriveSolveStatus(input: SolveStatusInput): SolveStatus {
         canSolve = false): SolveStatus => ({ kind, tone, label, detail, canSolve, ...counts });
 
     if (input.busy) {
-        const label = input.busy === 'solve' ? 'Solving…' : input.busy === 'namespace' ? 'Applying namespace…' : 'Running script…';
+        const label = input.busy === 'project' ? 'Updating project…' : input.busy === 'solve' ? 'Solving…' : input.busy === 'namespace' ? 'Applying namespace…' : 'Running script…';
         return status('busy', 'warning', label, 'Wait for the current operation to finish, or stop it before solving again.');
     }
     if (!input.document) {
@@ -115,7 +115,7 @@ export function deriveSolveStatus(input: SolveStatusInput): SolveStatus {
     } else if (structure.status !== 'structurally_square') {
         warning ||= 'Available checks pass, but numerical feasibility and uniqueness have not been established.';
     }
-    if (result?.success && result.rows.length) {
+    if (result?.success && (result.rowCount ?? result.rows.length)) {
         return status('solved', warning ? 'warning' : 'success', warning ? 'Solved with warnings' : 'Solved',
             [result.message || 'The last solve verified numerical feasibility.', warning].filter(Boolean).join('\n'), true);
     }

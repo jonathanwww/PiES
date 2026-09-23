@@ -5,6 +5,7 @@ import { SolverSettings, solverSettingsError } from './pies-state';
 export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
     protected readonly method = document.createElement('select');
     protected readonly tolerance = document.createElement('input');
+    protected readonly blocks = document.createElement('input');
     protected readonly iterations = document.createElement('input');
 
     constructor(settings: SolverSettings) {
@@ -18,11 +19,14 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
         this.tolerance.inputMode = 'decimal';
         this.iterations.value = String(settings.maxIterations);
         this.iterations.inputMode = 'numeric';
+        this.blocks.type = 'checkbox';
+        this.blocks.checked = !!settings.blockSolving;
+        this.appendField('Solve dependency blocks separately', this.blocks);
         this.appendField('Method', this.method);
         this.appendField('Tolerance', this.tolerance);
         this.appendField('Iteration limit', this.iterations);
         const note = document.createElement('p');
-        note.textContent = 'Equations are checked automatically as you type. These settings apply when you solve. Newton requires equal numbers of equations and unknowns, without inequalities.';
+        note.textContent = 'Equations are checked automatically as you type. These settings apply when you solve. Newton requires equal numbers of equations and unknowns, without inequalities. Block solving uses dependency blocks for structurally square equality systems; other systems use the whole-system solver.';
         this.contentNode.appendChild(note);
         this.appendCloseButton('Cancel');
         this.appendAcceptButton('Save');
@@ -40,7 +44,7 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
     }
 
     get value(): SolverSettings {
-        return { method: this.method.value as SolverSettings['method'], tolerance: Number(this.tolerance.value), maxIterations: Number(this.iterations.value) };
+        return { method: this.method.value as SolverSettings['method'], tolerance: Number(this.tolerance.value), maxIterations: Number(this.iterations.value), blockSolving: this.blocks.checked };
     }
 
     protected override isValid(value: SolverSettings): string {

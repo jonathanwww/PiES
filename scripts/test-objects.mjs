@@ -15,20 +15,21 @@ vm.runInNewContext(compiled, {
     require(name) {
         if (name === '@theia/core/shared/react') { return React; }
         if (name.endsWith('/pies-objects.css')) { return {}; }
+        if (name === './module-sdk/react') { return require('../theia-extension/lib/browser/module-sdk/react.js'); }
         throw Error(`Unexpected ObjectsPanel dependency: ${name}`);
     }
 });
+const { createMockPiesApi } = require('../theia-extension/lib/browser/module-sdk/mock.js');
 const { ObjectsPanel, filterAndSortObjects, selectFilteredObjects, parseObjectPatch, validateVariablePatch } = exports;
 const plain = value => JSON.parse(JSON.stringify(value));
 const rows = Array.from({ length: 5000 }, (_, index) => ({ name: `x_${index}`, initial: index, lower: -1, upper: 6000, unit: index % 2 ? 's' : 'kg' }));
 
 test('5,000 objects produce only one 50-row page in the rendered panel', () => {
-    const state = {
-        activeDocument: { uri: 'file:///large.pies' }, documentName: 'large.pies', analysisCurrent: true,
-        analysis: { uri: 'file:///large.pies', variables: rows, parameters: [], functions: [], functionDetails: [] },
-        onDidChange: () => ({ dispose() {} }), objectMetadata: () => ({})
-    };
-    const html = renderToStaticMarkup(React.createElement(ObjectsPanel, { state }));
+    const { api } = createMockPiesApi({
+        documents: { active: { projectId: 'mock', uri: 'file:///large.pies', version: 1 }, name: 'large.pies', projectId: 'mock' },
+        analysis: { current: true, checking: false, value: { uri: 'file:///large.pies', version: 1, variables: rows, parameters: [], functions: [], functionDetails: [] } }
+    });
+    const html = renderToStaticMarkup(React.createElement(ObjectsPanel, { api }));
     const body = html.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1];
     assert.ok(body);
     assert.equal((body.match(/<tr\b/g) || []).length, 50);

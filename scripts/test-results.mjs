@@ -44,6 +44,7 @@ require.extensions['.css'] = () => {};
 const React = require('@theia/core/shared/react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { ResultsPanel } = require('../theia-extension/lib/browser/pies-results.js');
+const { createMockPiesApi } = require('../theia-extension/lib/browser/module-sdk/mock.js');
 
 test('a 5,000-column result renders only its current rows, columns, and chooser page', () => {
     const result = {
@@ -53,8 +54,8 @@ test('a 5,000-column result renders only its current rows, columns, and chooser 
         success: true, message: 'Converged', residualNorm: 0, elapsedMs: 10
     };
     const entry = { id: 'run1', name: 'Sweep', created: 0, result, configuration: 0 };
-    const state = { currentResult: entry, history: [entry], activeDocument: { uri: result.uri }, analysisCurrent: true };
-    const html = renderToStaticMarkup(React.createElement(ResultsPanel, { state }));
+    const { api } = createMockPiesApi({ results: { current: entry, entries: [entry], stale: false }, documents: { active: { projectId: 'mock', uri: result.uri, version: 1 }, name: 'stress.pies', projectId: 'mock' } });
+    const html = renderToStaticMarkup(React.createElement(ResultsPanel, { api }));
     assert.equal((html.match(/<td\b/g) || []).length, 25 * 8);
     assert.equal((html.match(/type="radio"/g) || []).length, 25);
     assert.equal((html.match(/type="checkbox"/g) || []).length, 40);
@@ -64,13 +65,25 @@ test('a 5,000-column result renders only its current rows, columns, and chooser 
 });
 
 test('empty and failed runs produce readable states without fabricated solution cells', () => {
-    const empty = renderToStaticMarkup(React.createElement(ResultsPanel, { state: { history: [], error: 'Syntax error on line 2' } }));
+    const empty = renderToStaticMarkup(React.createElement(ResultsPanel, { api: createMockPiesApi({ jobs: { error: 'Syntax error on line 2' } }).api }));
     assert.match(empty, /Your solutions appear here/);
     assert.match(empty, /Syntax error on line 2/);
     const result = { uri: 'file:///fail.pies', version: 1, columns: ['x'], rows: [], success: false, message: 'No solution found', residualNorm: Infinity, elapsedMs: 20 };
     const entry = { id: 'failed', name: 'Failed run', created: 0, result, configuration: 0 };
-    const failed = renderToStaticMarkup(React.createElement(ResultsPanel, { state: { currentResult: entry, history: [entry] } }));
+    const failed = renderToStaticMarkup(React.createElement(ResultsPanel, { api: createMockPiesApi({ results: { current: entry, entries: [entry], stale: false } }).api }));
     assert.match(failed, /No solution rows/);
     assert.match(failed, /No solution found/);
     assert.equal((failed.match(/<td\b/g) || []).length, 0);
+});
+
+
+test('a live dataset shows run progress and finite elapsed time before finalization', () => {
+    const result = { datasetId: 'live-data', uri: 'file:///sweep.pies', version: 1, columns: ['x'], rows: [{ x: 1 }], rowCount: 1, success: false, message: '', residualNorm: 0 };
+    const entry = { id: 'live', name: 'Live run', created: 0, result, configuration: 0 };
+    const { api } = createMockPiesApi({ results: { entries: [entry], current: entry, stale: true }, jobs: { busy: 'solve', error: '', progress: { datasetId: 'live-data', elapsedMs: 1250, run: 2, totalRuns: 10 } } });
+    const html = renderToStaticMarkup(React.createElement(ResultsPanel, { api }));
+    assert.match(html, /Solving…/);
+    assert.match(html, /run 2 of 10/);
+    assert.match(html, /1.25 s/);
+    assert.doesNotMatch(html, /NaN|Review result|Saved result:/);
 });

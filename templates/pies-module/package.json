@@ -1,0 +1,11 @@
+{
+  "name": "@example/pies-system-summary",
+  "version": "0.1.0",
+  "private": true,
+  "keywords": ["theia-extension"],
+  "files": ["lib", "src"],
+  "scripts": { "build": "tsc -p tsconfig.json" },
+  "peerDependencies": { "@pies/theia-extension": "^1.0.0", "@theia/core": "1.75.0" },
+  "devDependencies": { "typescript": "~5.9.3", "@types/react": "^19.0.0" },
+  "theiaExtensions": [{ "frontend": "lib/browser/module" }]
+}

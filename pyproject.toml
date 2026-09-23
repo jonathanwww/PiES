@@ -1,21 +1,21 @@
-[tool.poetry]
-name = "PiES"
-version = "0.9.0"
-description = "Solves linear and non-linear equation systems"
-authors = ["Your Name <you@example.com>"]
-readme = "README.md"
-
-[tool.poetry.dependencies]
-python = "^3.10,<3.12"
-numpy = "^1.24.2"
-matplotlib = "^3.7.1"
-pyqt6 = "^6.4.2"
-networkx = "^3.0"
-coolprop = "^6.4.3.post1"
-scipy = "^1.10.1"
-pint = "^0.22"
-
-
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pies-core"
+version = "1.0.0"
+description = "Standalone PiES equation analysis and numerical solving engine"
+readme = "docs/headless-engine.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pint>=0.22", "networkx>=3.0"]
+
+[project.optional-dependencies]
+thermodynamics = ["CoolProp>=6.4"]
+legacy = ["PyQt6>=6.4", "matplotlib>=3.7", "CoolProp>=6.4"]
+
+[project.scripts]
+pies-core = "pies_core.cli:main"
+
+[tool.setuptools]
+packages = ["pies_core"]

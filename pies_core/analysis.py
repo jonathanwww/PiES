@@ -8,6 +8,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from .grid import sweep_preview
 from .language import Parsed, Statement, logical_statements, parse_statement, utf16_len
 
 
@@ -142,7 +143,7 @@ class Analyzer:
                     parameters[parsed.name] = parsed
                     parameter_items[parsed.name] = item
                 if parsed.name in self.symbols:
-                    report(item, f"Parameter '{parsed.name}' overrides a namespace or built-in symbol.", "namespace-shadow", "warning")
+                    report(item, f"Namespace or built-in symbol '{parsed.name}' takes precedence over this parameter (legacy compatibility).", "namespace-shadow", "warning")
             elif parsed.canonical in seen_equations:
                 report(item, "Duplicate equation; retained in the document and excluded from solving.", "duplicate-equation", "warning")
             else:
@@ -239,6 +240,7 @@ class Analyzer:
                                  **({"signature": self.symbols[name]["signature"]} if name in self.symbols and "signature" in self.symbols[name] else {})}
                                 for name in sorted(functions)],
             "equations": [{"id": f"equation-{item.line}-{i}", "text": item.text, "range": item.range, "variables": sorted(set(parsed.names) & unknown_set)} for i, (item, parsed) in enumerate(equations)],
+            "sweep": sweep_preview(parameters, self.symbols),
             "structural": {"equations": len(equations), "unknowns": var_count, "matched": matched, "status": status},
             "timing": {"totalMs": (time.perf_counter() - started) * 1000, "parseMs": parse_ms, "cachedStatements": cached, "statements": len(statements)},
         }

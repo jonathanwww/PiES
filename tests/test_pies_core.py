@@ -271,12 +271,12 @@ class RuntimeTests(unittest.TestCase):
         requests = [
             {"id": 1, "method": "health", "params": {}},
             {"id": 2, "method": "updateNamespace", "params": {"code": "print('hello')\nk=2"}},
-            {"id": 3, "method": "analyze", "params": {"text": "x=k"}},
-            {"id": 4, "method": "solve", "params": {"text": "x=k"}},
+            {"id": 3, "method": "analyze", "params": {"uri": "file:///worker.pies", "version": 1, "text": "x=k"}},
+            {"id": 4, "method": "solve", "params": {"uri": "file:///worker.pies", "version": 1, "text": "x=k"}},
         ]
         proc = subprocess.run([sys.executable, "-m", "pies_core.server"], input="\n".join(json.dumps(r) for r in requests)+"\n", text=True, capture_output=True, cwd=ROOT, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        responses = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines())}
+        responses = {r["id"]: r for r in map(json.loads, proc.stdout.splitlines()) if "id" in r}
         self.assertEqual(len(responses), 4)
         self.assertEqual(responses[2]["result"]["output"], "hello\n")
         self.assertTrue(responses[4]["result"]["success"])

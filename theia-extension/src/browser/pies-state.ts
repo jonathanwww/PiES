@@ -3,21 +3,18 @@ import { Emitter, Event } from '@theia/core/lib/common/event';
 import { EditorManager } from '@theia/editor/lib/browser';
 import { WorkspaceTrustService } from '@theia/workspace/lib/browser/workspace-trust-service';
 import type { editor as MonacoEditor } from '@theia/monaco-editor-core';
-import { Analysis, AnalyzeRequest, ExecutionResult, ObjectKind, PiesService, SolveResult, UnitMetadata, VariableInfo } from '../common/pies-protocol';
+import { Analysis, AnalyzeRequest, ExecutionResult, ObjectKind, PiesService, ProjectManifest, ResultHistoryEntry, ResultPage, ResultPageQuery, SolveProgress, SolveResult, UnitMetadata, VariableInfo } from '../common/pies-protocol';
+import { ProjectPreferences } from './pies-project-preferences';
+import { PiesResultStore } from './pies-result-store';
 import { deriveSolveStatus, SolveStatus } from './pies-solve-status';
 
-export interface ResultEntry {
-    id: string;
-    name: string;
-    created: number;
-    result: SolveResult;
-    configuration: number;
-}
+export interface ResultEntry extends ResultHistoryEntry { configuration: number; }
 
 export interface SolverSettings {
     method: 'least_squares' | 'newton';
     tolerance: number;
     maxIterations: number;
+    blockSolving?: boolean;
 }
 
 /** Shared by state updates and the settings dialog's non-mutating validation. */
@@ -25,12 +22,13 @@ export function solverSettingsError(settings: SolverSettings): string {
     if (settings.method !== 'least_squares' && settings.method !== 'newton') {
         return 'Choose trust-region least squares or Newton.';
     }
-    if (!Number.isFinite(settings.tolerance) || settings.tolerance <= 0) {
-        return 'Tolerance must be a finite number greater than zero.';
+    if (!Number.isFinite(settings.tolerance) || (settings.tolerance < 1e-14 || settings.tolerance > 1)) {
+        return 'Tolerance must be between 1e-14 and 1.';
     }
-    if (!Number.isSafeInteger(settings.maxIterations) || settings.maxIterations <= 0) {
-        return 'Iteration limit must be a positive integer.';
+    if (!Number.isSafeInteger(settings.maxIterations) || (settings.maxIterations < 1 || settings.maxIterations > 100000)) {
+        return 'Iteration limit must be an integer from 1 to 100000.';
     }
+    if (settings.blockSolving !== undefined && typeof settings.blockSolving !== 'boolean') { return 'Block solving must be enabled or disabled.'; }
     return '';
 }
 
@@ -59,20 +57,33 @@ export class PiesState {
 
     protected readonly changed = new Emitter<void>();
     readonly onDidChange: Event<void> = this.changed.event;
+    projectId = 'unassigned';
+    progress: SolveProgress | undefined;
+    resultRevision = 0;
+    protected activeJobId: string | undefined;
+    protected selectedLiveJobId: string | undefined;
+    protected preferences = new ProjectPreferences(this.projectId);
+    protected resultStore: PiesResultStore | undefined;
+    protected columnPreferences: Record<string, string[]> = {};
+    protected savedDocuments = new Map<string, AnalyzeRequest>();
+    protected projectDocumentFilter: (uri: string) => boolean = () => true;
+    protected resultsRefresh: ReturnType<typeof setTimeout> | undefined;
+    protected projectPath: string | undefined;
+    protected resultExporter?: (entry: ResultEntry, columns?: string[]) => Promise<void>;
     analysis: Analysis | undefined;
     analyzing = false;
-    busy: 'solve' | 'namespace' | 'script' | undefined;
+    busy: 'solve' | 'namespace' | 'script' | 'project' | undefined;
     output = '';
     logs: { id: number; time: number; title: string; text: string; error: boolean }[] = [];
     pendingDocumentChange: ExecutionResult['document'];
     error = '';
     namespaceCode = readSetting('namespace', '# Define reusable Python functions and constants here.\n');
-    scriptCode = readSetting('script', '# Run Python code in the shared namespace.\nprint("Ready to calculate.")\n');
+    scriptCode = readSetting('script', '# Script variables are local to each run. Use EqSys.namespace for persistent changes.\nprint("Ready to calculate.")\n');
     appliedNamespaceCode: string | undefined;
     symbols: { name: string; kind: string; signature?: string }[] = [];
     history: ResultEntry[] = [];
     selectedResultId: string | undefined;
-    protected solverSettings: SolverSettings = { method: 'least_squares', tolerance: 1e-8, maxIterations: 200 };
+    protected solverSettings: SolverSettings = { method: 'least_squares', tolerance: 1e-8, maxIterations: 200, blockSolving: false };
     protected variableSettings = readSetting<Record<string, Record<string, Partial<VariableInfo>>>>('variables', {});
     protected parameterSettings = readSetting<Record<string, Record<string, UnitMetadata>>>('parameters', {});
     protected functionSettings = readSetting<Record<string, Record<string, UnitMetadata>>>('functions', {});
@@ -87,6 +98,9 @@ export class PiesState {
     protected analysisErrorSnapshot: { uri: string; version: number; sequence: number } | undefined;
     protected solveErrorSnapshot: { uri: string; version: number; configuration: number; message: string } | undefined;
 
+    get objectRevision(): number { return this.configuration; }
+    get sweepPreview(): Analysis['sweep'] { return this.analysis?.sweep; }
+    get blockSolving(): boolean { return !!this.solverSettings.blockSolving; }
     get method(): SolverSettings['method'] { return this.solverSettings.method; }
     get tolerance(): number { return this.solverSettings.tolerance; }
     get maxIterations(): number { return this.solverSettings.maxIterations; }
@@ -96,19 +110,21 @@ export class PiesState {
         const next = { ...this.solverSettings, ...patch };
         const error = solverSettingsError(next);
         if (error) { throw new Error(error); }
-        if (next.method === this.method && next.tolerance === this.tolerance && next.maxIterations === this.maxIterations) { return; }
+        if (next.method === this.method && next.tolerance === this.tolerance && next.maxIterations === this.maxIterations && !!next.blockSolving === this.blockSolving) { return; }
         this.solverSettings = next;
+        this.preferences.set('solverSettings', next);
         this.configuration++;
         this.changed.fire();
     }
 
-    get activeDocument(): { uri: string; version: number; syntax: 'pies' | 'python' } | undefined {
+    get activeDocument(): { projectId: string; uri: string; version: number; syntax: 'pies' | 'python' } | undefined {
         const editor = this.editors.currentEditor || this.editors.activeEditor;
         if (!editor || editor.isDisposed) { return undefined; }
         const uri = editor.editor.uri.toString();
+        if (!this.projectDocumentFilter(uri)) { return undefined; }
         const path = editor.editor.uri.path.toString().toLowerCase();
         if (!path.endsWith('.pies') && !path.endsWith('.pies-python')) { return undefined; }
-        return { uri, version: editor.editor.document.version, syntax: path.endsWith('.pies-python') ? 'python' : 'pies' };
+        return { projectId: this.projectId, uri, version: editor.editor.document.version, syntax: path.endsWith('.pies-python') ? 'python' : 'pies' };
     }
 
     get activeRequest(): AnalyzeRequest | undefined {
@@ -117,6 +133,7 @@ export class PiesState {
         if (!current || !editor) { return undefined; }
         return {
             ...current,
+            projectId: this.projectId,
             text: editor.editor.document.getText(),
             variables: metadataSnapshot(this.variableSettings[current.uri]),
             parameters: metadataSnapshot(this.parameterSettings[current.uri]),
@@ -125,6 +142,7 @@ export class PiesState {
     }
 
     get documentName(): string {
+        if (!this.activeDocument) { return 'No equation document'; }
         const editor = this.editors.currentEditor || this.editors.activeEditor;
         return editor?.editor.uri.path.base || 'No equation document';
     }
@@ -199,6 +217,7 @@ export class PiesState {
                 this.analyzeAgain = false;
                 const request = this.activeRequest;
                 if (!request) { this.analysis = undefined; break; }
+                this.savedDocuments.set(request.uri, request);
                 const sequence = this.analysisSequence;
                 try {
                     const analysis = await this.service.analyze(request);
@@ -224,8 +243,12 @@ export class PiesState {
         }
     }
 
-    async solve(): Promise<void> {
+    async solve(expected: { projectId?: string; uri: string; version: number } | undefined = this.activeDocument): Promise<void> {
+        const project = this.projectId;
         if (this.busy || !await this.allowExecution() || this.busy) { return; }
+        if (project !== this.projectId || (expected && ((expected.projectId !== undefined && expected.projectId !== this.projectId) || expected.uri !== this.activeDocument?.uri || expected.version !== this.activeDocument.version))) {
+            this.error = 'The worksheet changed before execution started. Run the action again.'; this.changed.fire(); return;
+        }
         // Capture and send the complete current document. A previous analysis can be stale.
         const request = this.activeRequest;
         if (!request) { this.error = 'Open a PiES equation document to solve.'; this.changed.fire(); return; }
@@ -236,14 +259,21 @@ export class PiesState {
         this.error = '';
         this.changed.fire();
         try {
-            const result = await this.service.solve({ ...request, method: this.method, tolerance: this.tolerance, maxIterations: this.maxIterations });
+            const jobId = `${Date.now()}-${operation}-${Math.random().toString(36).slice(2)}`;
+            this.activeJobId = jobId;
+            this.progress = { kind: 'progress', jobId, uri: request.uri, version: request.version, projectId: this.projectId, elapsedMs: 0, phase: 'starting' };
+            const result = await this.service.solve({ ...request, jobId, configuration, method: this.method, tolerance: this.tolerance, maxIterations: this.maxIterations, blockSolving: this.blockSolving });
             if (operation !== this.operation) { return; }
+            if (this.progress) { this.progress = { ...this.progress, blocks: result.blocks, failedBlock: result.failedBlock, elapsedMs: result.elapsedMs, phase: result.success ? 'completed' : 'failed' }; }
             const created = Date.now();
             let run = this.history.length + 1;
             while (this.history.some(entry => entry.name === `Run ${run}`)) { run++; }
             const entry: ResultEntry = { id: String(created) + '-' + operation, name: `Run ${run}`, created, result, configuration };
-            this.history = [entry, ...this.history];
-            this.selectedResultId = entry.id;
+            if (result.datasetId) {
+                await this.refreshResults();
+                const stored = this.history.find(item => item.result.datasetId === result.datasetId);
+                if (stored) { stored.configuration = configuration; this.selectedResultId = stored.id; }
+            } else { this.history = [entry, ...this.history]; this.selectedResultId = entry.id; }
             this.output = result.output || result.message;
             if (!result.success) { this.error = result.message; }
             this.appendOutput(entry.name, this.output, !result.success);
@@ -254,20 +284,20 @@ export class PiesState {
                 this.appendOutput('Solve', this.error, true);
             }
         } finally {
-            if (operation === this.operation) { this.busy = undefined; }
+            if (operation === this.operation) { this.busy = undefined; this.activeJobId = undefined; }
             this.changed.fire();
         }
     }
 
     cancel(): Promise<void> {
         if (this.cancellationTask) { return this.cancellationTask; }
-        if (!this.busy) { return Promise.resolve(); }
+        if (!this.busy || this.busy === 'project') { return Promise.resolve(); }
         const operation = ++this.operation;
         let namespaceReset = false;
         this.cancellationTask = (async () => {
             try {
                 await this.service.cancel();
-                if (operation === this.operation) { this.output = 'Calculation stopped.'; this.appendOutput('Stopped', this.output); }
+                if (operation === this.operation) { this.output = 'Calculation stopped.'; this.appendOutput('Stopped', this.output); await this.refreshResults(); }
             } catch (error) {
                 if (operation === this.operation) {
                     this.error = this.message(error);
@@ -279,7 +309,7 @@ export class PiesState {
                     this.appendOutput('Stop', this.error, true);
                 }
             } finally {
-                if (operation === this.operation) { this.busy = undefined; }
+                if (operation === this.operation) { this.busy = undefined; this.activeJobId = undefined; if (this.progress) { this.progress = { ...this.progress, phase: 'cancelled', blocks: this.currentResult?.result.blocks }; } }
             }
         })().finally(() => {
             this.cancellationTask = undefined;
@@ -290,19 +320,23 @@ export class PiesState {
     }
 
     setNamespaceCode(code: string): void {
-        const dirty = this.namespaceCode !== this.appliedNamespaceCode;
         this.namespaceCode = code;
-        writeSetting('namespace', code);
-        if (dirty !== (code !== this.appliedNamespaceCode)) { this.changed.fire(); }
+        this.preferences.set('namespace', code);
+        this.changed.fire();
     }
 
     setScriptCode(code: string): void {
         this.scriptCode = code;
-        writeSetting('script', code);
+        this.preferences.set('script', code);
+        this.changed.fire();
     }
 
-    async updateNamespace(): Promise<void> {
+    async updateNamespace(expected: { projectId?: string; uri: string; version: number } | undefined = this.activeDocument): Promise<void> {
+        const project = this.projectId;
         if (this.busy || !await this.allowExecution() || this.busy) { return; }
+        if (project !== this.projectId || (expected && ((expected.projectId !== undefined && expected.projectId !== this.projectId) || expected.uri !== this.activeDocument?.uri || expected.version !== this.activeDocument.version))) {
+            this.error = 'The worksheet changed before execution started. Run the action again.'; this.changed.fire(); return;
+        }
         const operation = ++this.operation;
         const code = this.namespaceCode;
         this.busy = 'namespace'; this.error = ''; this.changed.fire();
@@ -321,13 +355,17 @@ export class PiesState {
         await this.analyzeActive();
     }
 
-    async runScript(): Promise<void> {
+    async runScript(expected: { projectId?: string; uri: string; version: number } | undefined = this.activeDocument): Promise<void> {
+        const project = this.projectId;
         if (this.busy || !await this.allowExecution() || this.busy) { return; }
+        if (project !== this.projectId || (expected && ((expected.projectId !== undefined && expected.projectId !== this.projectId) || expected.uri !== this.activeDocument?.uri || expected.version !== this.activeDocument.version))) {
+            this.error = 'The worksheet changed before execution started. Run the action again.'; this.changed.fire(); return;
+        }
         const operation = ++this.operation;
         const request = this.activeRequest;
         this.busy = 'script'; this.error = ''; this.changed.fire();
         try {
-            const result = await this.service.runScript(this.scriptCode, request, this.history);
+            const result = await this.service.runScript(this.scriptCode, request);
             if (operation !== this.operation) { return; }
             this.output = result.output || (result.error ? '' : 'Script completed.');
             this.error = result.error || '';
@@ -340,6 +378,8 @@ export class PiesState {
             }
             if (result.results) {
                 this.history = result.results.map(entry => ({ ...entry, configuration: entry.configuration ?? -1 }));
+                this.pruneResultPreferences();
+                this.resultStore?.invalidate(); this.resultRevision++;
                 if (!this.history.some(entry => entry.id === this.selectedResultId)) { this.selectedResultId = this.history[0]?.id; }
             }
             this.appendOutput('Script', [this.output, this.error].filter(Boolean).join('\n'), !!this.error);
@@ -367,32 +407,126 @@ export class PiesState {
     updateObjects(kind: ObjectKind, names: string[], patch: Partial<VariableInfo>): void {
         const request = this.activeDocument;
         if (!request || !names.length) { return; }
+        if (!this.analysisCurrent || this.analysis?.uri !== request.uri) { throw new Error('Wait for the current worksheet to finish checking before editing objects.'); }
+        const available = kind === 'variables' ? this.analysis?.variables : kind === 'parameters' ? this.analysis?.parameters : this.analysis?.functionDetails;
+        const objectMap = new Map((available || []).map(item => [item.name, item]));
+        const known = new Set(objectMap.keys());
+        if (names.some(name => !known.has(name))) { throw new Error('One or more objects no longer exist in the current worksheet.'); }
+        for (const [key, value] of Object.entries(patch)) {
+            if (!['initial', 'lower', 'upper', 'unit'].includes(key)) { throw new Error(`Unsupported object attribute: ${key}`); }
+            if (key === 'unit' && typeof value !== 'string') { throw new Error('A unit must be text.'); }
+            if (key !== 'unit' && value !== null && value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) { throw new Error('Guesses and bounds must be finite numbers.'); }
+            if (key === 'initial' && (value === null || value === undefined)) { throw new Error('An initial guess must be a finite number.'); }
+        }
         const store = this.metadataStore(kind);
         const document = { ...(store[request.uri] || {}) };
+        if (kind === 'variables') {
+            for (const name of names) {
+                const next = { ...objectMap.get(name), ...document[name], ...patch };
+                if (next.lower != null && next.upper != null && next.lower >= next.upper) { throw new Error(`Lower bound must be below upper bound for ${name}.`); }
+            }
+        }
         const attributes = kind === 'variables' ? patch : { unit: patch.unit };
         for (const name of names) { document[name] = { ...document[name], ...attributes }; }
         store[request.uri] = document;
         this.configuration++;
         this.analysisSequence++;
-        writeSetting(kind, store);
+        this.preferences.set(kind, store);
         this.changed.fire();
         void this.analyzeActive();
     }
 
-    selectResult(id: string): void { this.selectedResultId = id; this.changed.fire(); }
-    renameResult(id: string, name: string): void {
-        if (this.busy === 'script') { return; }
+    selectResult(id: string): void { this.selectedResultId = id; this.preferences.set('selectedResultId', id); this.changed.fire(); }
+
+    async renameResult(id: string, name: string): Promise<void> {
+        if (this.busy) { throw new Error('Wait for the current operation before changing results.'); }
+        const project = this.projectId;
         const entry = this.history.find(item => item.id === id);
+        if (!entry || !name.trim()) { return; }
         if (this.history.some(item => item.id !== id && item.name === name.trim())) {
             this.error = 'A result with that name already exists.'; this.changed.fire(); return;
         }
-        if (entry && name.trim()) { entry.name = name.trim(); this.changed.fire(); }
-    }
-    deleteResult(id: string): void {
-        if (this.busy === 'script') { return; }
-        this.history = this.history.filter(item => item.id !== id);
-        if (this.selectedResultId === id) { this.selectedResultId = this.history[0]?.id; }
+        try {
+            if (entry.result.datasetId) { await this.service.renameResult(entry.result.datasetId, name.trim()); }
+            if (project !== this.projectId) { throw new Error('The project changed before the result operation completed.'); }
+            this.history = this.history.map(item => item.id === id ? { ...item, name: name.trim() } : item);
+        } catch (error) { if (project === this.projectId) { this.error = this.message(error); this.changed.fire(); } throw error; }
         this.changed.fire();
+    }
+
+    async deleteResult(id: string): Promise<void> {
+        if (this.busy) { throw new Error('Wait for the current operation before changing results.'); }
+        const project = this.projectId;
+        const entry = this.history.find(item => item.id === id);
+        try {
+            if (entry?.result.datasetId) { await this.service.deleteResult(entry.result.datasetId); }
+            if (project !== this.projectId) { throw new Error('The project changed before the result operation completed.'); }
+            this.history = this.history.filter(item => item.id !== id);
+        this.pruneResultPreferences();
+            if (this.selectedResultId === id) { this.selectedResultId = this.history[0]?.id; }
+            this.resultStore?.invalidate();
+        } catch (error) { if (project === this.projectId) { this.error = this.message(error); this.changed.fire(); } throw error; }
+        this.changed.fire();
+    }
+
+    async resultPage(datasetId: string, query: ResultPageQuery): Promise<ResultPage> {
+        const project = this.projectId;
+        const page = await (this.resultStore ||= new PiesResultStore(this.service)).page(datasetId, query);
+        if (project !== this.projectId) { throw new Error('The project changed while loading result data.'); }
+        return page;
+    }
+
+    resultColumns(entryId: string): string[] {
+        const entry = this.history.find(item => item.id === entryId);
+        return this.columnPreferences[entryId] ?? entry?.visibleColumns ?? entry?.result.columns ?? [];
+    }
+
+    async setResultColumns(entryId: string, columns: string[]): Promise<void> {
+        const entry = this.history.find(item => item.id === entryId);
+        if (!entry) { return; }
+        const chosen = columns.filter(column => entry.result.columns.includes(column));
+        this.columnPreferences = { ...this.columnPreferences, [entryId]: chosen };
+        this.resultRevision++;
+        this.preferences.set('columns', this.columnPreferences);
+        this.changed.fire();
+        if (entry.result.datasetId) {
+            try { await this.service.setResultColumns(entry.result.datasetId, chosen); }
+            catch (error) { this.error = this.message(error); this.changed.fire(); }
+        }
+    }
+
+    async reuseResultGuesses(entryId: string, rowIndex: number, expected: { projectId?: string; uri: string; version: number } | undefined = this.activeDocument): Promise<void> {
+        const entry = this.history.find(item => item.id === entryId);
+        const source = this.activeDocument;
+        const project = this.projectId;
+        if (expected && ((expected.projectId !== undefined && expected.projectId !== this.projectId) || expected.uri !== source?.uri || expected.version !== source.version)) { throw new Error('The worksheet changed; select the action again.'); }
+        if (!entry || !source || entry.result.uri !== source.uri || !this.analysisCurrent || this.busy) { throw new Error('Select a result from the current checked worksheet while no calculation is running.'); }
+        const values = entry.result.datasetId
+            ? (await this.resultPage(entry.result.datasetId, { offset: rowIndex, limit: 1 })).rows[0]
+            : entry.result.rows[rowIndex];
+        if (!values || project !== this.projectId || this.activeDocument?.uri !== source.uri || this.activeDocument.version !== source.version || this.busy) { throw new Error('The worksheet or project changed while loading result values.'); }
+        const existing = { ...this.variableSettings[source.uri] };
+        let reused = 0;
+        for (const variable of this.analysis?.variables || []) {
+            const value = values[variable.name];
+            if (typeof value === 'number' && Number.isFinite(value)) { existing[variable.name] = { ...existing[variable.name], initial: value }; reused++; }
+        }
+        if (!reused) { throw new Error('The selected row has no finite values for the current unknowns.'); }
+        this.variableSettings[source.uri] = existing;
+        this.configuration++; this.analysisSequence++;
+        this.preferences.set('variables', this.variableSettings);
+        this.changed.fire(); await this.analyzeActive();
+    }
+
+    setResultExporter(exporter: (entry: ResultEntry, columns?: string[]) => Promise<void>): void { this.resultExporter = exporter; }
+    async exportResultCsv(entryId: string, columns?: readonly string[]): Promise<void> {
+        const project = this.projectId;
+        const entry = this.history.find(item => item.id === entryId);
+        if (!entry) { return; }
+        try {
+            if (this.resultExporter) { await this.resultExporter(entry, columns ? [...columns] : undefined); }
+            else { this.selectedResultId = entryId; this.exportCsv(columns); }
+        } catch (error) { if (project === this.projectId) { this.error = this.message(error); this.changed.fire(); } throw error; }
     }
 
     reuseGuesses(row = 0): void {
@@ -410,7 +544,7 @@ export class PiesState {
         this.variableSettings[request.uri] = existing;
         this.configuration++;
         this.analysisSequence++;
-        writeSetting('variables', this.variableSettings);
+        this.preferences.set('variables', this.variableSettings);
         this.changed.fire();
         void this.analyzeActive();
     }
@@ -427,6 +561,150 @@ export class PiesState {
         anchor.download = (entry.name.replace(/[^a-zA-Z0-9_-]/g, '-') || 'pies-results') + '.csv';
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async replaceDocumentText(text: string, expected: { projectId?: string; uri: string; version: number }): Promise<void> {
+        const request = this.activeRequest;
+        if (typeof text !== 'string' || (expected.projectId !== undefined && expected.projectId !== this.projectId) || !request || request.uri !== expected.uri || request.version !== expected.version) {
+            throw new Error('The worksheet changed; refresh the module before applying changes.');
+        }
+        this.applyScriptDocument({ ...expected, text, syntax: request.syntax }, request);
+        this.documentChanged(); await this.analyzeActive();
+    }
+
+    async previewSweep(): Promise<void> {
+        const source = this.activeRequest;
+        const project = this.projectId;
+        if (!source || this.busy || !await this.allowExecution() || this.busy) { return; }
+        if (project !== this.projectId || source.uri !== this.activeDocument?.uri || source.version !== this.activeDocument.version) { return; }
+        const operation = ++this.operation;
+        this.busy = 'script'; this.error = ''; this.changed.fire();
+        try {
+            const preview = await this.service.previewSweep(source);
+            if (operation !== this.operation) { return; }
+            if (this.analysisCurrent && this.analysis?.uri === preview.uri && this.analysis.version === preview.version) {
+                this.analysis = { ...this.analysis, sweep: { count: preview.count, exact: true } };
+            }
+            this.appendOutput('Sweep preview', `${preview.count.toLocaleString()} runs.\n${preview.output || ''}`);
+        } catch (error) { if (operation === this.operation) { this.error = this.message(error); } }
+        finally { if (operation === this.operation) { this.busy = undefined; } this.changed.fire(); }
+    }
+
+    async refreshResults(): Promise<void> {
+        if (!this.service.listResults) { return; }
+        const scope = this.projectId;
+        const entries = await (this.resultStore ||= new PiesResultStore(this.service)).list();
+        if (scope !== this.projectId) { return; }
+        this.resultStore.invalidate();
+        this.resultRevision++;
+        this.history = entries.map(entry => ({ ...entry, configuration: entry.configuration ?? -1 }));
+        this.pruneResultPreferences();
+        if (!this.history.some(item => item.id === this.selectedResultId)) { this.selectedResultId = this.history[0]?.id; }
+        this.changed.fire();
+    }
+
+    acceptJobEvent(event: SolveProgress): void {
+        if (event.projectId && event.projectId !== this.projectId) { return; }
+        if (event.kind === 'reset') {
+            this.symbols = []; this.appliedNamespaceCode = undefined;
+            this.configuration++; this.analysisSequence++;
+            this.changed.fire(); void this.analyzeActive(); return;
+        }
+        if (event.jobId !== this.activeJobId) { return; }
+        this.progress = { ...this.progress, ...event };
+        if (event.dataset && this.selectedLiveJobId !== event.jobId) {
+            const entry = { ...event.dataset, configuration: event.dataset.configuration ?? this.configuration };
+            this.history = [entry, ...this.history.filter(item => item.id !== entry.id)];
+            this.selectedResultId = entry.id;
+            this.selectedLiveJobId = event.jobId;
+            this.resultRevision++;
+        }
+        // The event tells viewers what changed; rows are fetched in bounded pages.
+        if (event.kind === 'row' && !this.resultsRefresh) {
+            this.resultsRefresh = setTimeout(() => {
+                this.resultsRefresh = undefined;
+                void this.refreshResults().catch(error => { this.error = this.message(error); this.changed.fire(); });
+            }, 150);
+        }
+        this.changed.fire();
+    }
+
+    protected pruneResultPreferences(): void {
+        const ids = new Set(this.history.map(entry => entry.id));
+        this.columnPreferences = Object.fromEntries(Object.entries(this.columnPreferences).filter(([id]) => ids.has(id)));
+        this.preferences.set('columns', this.columnPreferences);
+        this.resultRevision++;
+    }
+
+    async withProjectOperation<T>(action: () => Promise<T>): Promise<T> {
+        if (this.busy) { throw new Error('Wait for the current operation before changing or saving a project.'); }
+        this.busy = 'project'; this.changed.fire();
+        try { return await action(); }
+        finally { if (this.busy === 'project') { this.busy = undefined; } this.changed.fire(); }
+    }
+
+    async switchProject(projectId: string, manifest?: ProjectManifest): Promise<void> {
+        if (this.busy && this.busy !== 'project') { throw new Error('Stop the calculation before changing projects.'); }
+        const legacyDrafts = !manifest && this.projectId === 'unassigned' && !readSetting('drafts-migrated', false);
+        const previous = { namespace: this.namespaceCode, script: this.scriptCode, variables: this.variableSettings, parameters: this.parameterSettings, functions: this.functionSettings };
+        const history = await this.service.selectProject(projectId);
+        if (this.resultsRefresh) { clearTimeout(this.resultsRefresh); this.resultsRefresh = undefined; }
+        this.operation++; this.configuration++; this.analysisSequence++;
+        this.projectId = projectId;
+        this.preferences = new ProjectPreferences(projectId);
+        this.resultStore = new PiesResultStore(this.service);
+        this.symbols = []; this.appliedNamespaceCode = undefined; this.analysis = undefined;
+        this.progress = undefined; this.activeJobId = undefined;
+        this.analysisError = ''; this.analysisErrorSnapshot = undefined; this.solveErrorSnapshot = undefined; this.error = '';
+        this.namespaceCode = manifest?.namespaceCode ?? this.preferences.get('namespace', legacyDrafts ? previous.namespace : '# Define reusable Python functions and constants here.\n');
+        this.scriptCode = manifest?.scriptCode ?? this.preferences.get('script', legacyDrafts ? previous.script : '# Script variables are local to each run.\n');
+        const settings = manifest?.solverSettings ?? this.preferences.get<SolverSettings>('solverSettings', { method: 'least_squares', tolerance: 1e-8, maxIterations: 200, blockSolving: false });
+        this.solverSettings = solverSettingsError(settings) ? { method: 'least_squares', tolerance: 1e-8, maxIterations: 200, blockSolving: false } : settings;
+        this.variableSettings = this.preferences.get('variables', legacyDrafts ? previous.variables : {});
+        this.parameterSettings = this.preferences.get('parameters', legacyDrafts ? previous.parameters : {});
+        this.functionSettings = this.preferences.get('functions', legacyDrafts ? previous.functions : {});
+        this.columnPreferences = manifest?.columnPreferences ?? this.preferences.get('columns', {});
+        this.savedDocuments = new Map((manifest?.documents || []).map(document => [document.uri, document]));
+        for (const document of manifest?.documents || []) {
+            this.variableSettings[document.uri] = document.variables || {};
+            this.parameterSettings[document.uri] = document.parameters || {};
+            this.functionSettings[document.uri] = document.functions || {};
+        }
+        this.history = history.map(entry => ({ ...entry, configuration: -1 }));
+        this.pruneResultPreferences();
+        this.selectedResultId = manifest?.selectedResultId ?? this.preferences.get<string | undefined>('selectedResultId', undefined);
+        if (legacyDrafts) { writeSetting('drafts-migrated', true); }
+        this.preferences.set('namespace', this.namespaceCode); this.preferences.set('script', this.scriptCode);
+        this.preferences.set('solverSettings', this.solverSettings); this.preferences.set('columns', this.columnPreferences);
+        this.preferences.set('variables', this.variableSettings); this.preferences.set('parameters', this.parameterSettings); this.preferences.set('functions', this.functionSettings);
+        this.changed.fire();
+    }
+
+    /** Keep editors from another project visible without treating them as this project's inputs. */
+    setProjectDocumentFilter(predicate: (uri: string) => boolean): void {
+        this.projectDocumentFilter = predicate;
+        this.analysisSequence++;
+        this.analysis = undefined;
+        this.changed.fire();
+        void this.analyzeActive();
+    }
+
+    projectManifest(name: string, additionalDocuments: AnalyzeRequest[] = []): ProjectManifest {
+        const documents = new Map(this.savedDocuments);
+        for (const document of additionalDocuments) { documents.set(document.uri, document); }
+        for (const widget of this.editors.all || []) {
+            const uri = widget.editor.uri.toString();
+            if (!/\.pies(?:-python)?$/i.test(uri)) { continue; }
+            documents.set(uri, { uri, version: widget.editor.document.version, text: widget.editor.document.getText(), syntax: uri.endsWith('.pies-python') ? 'python' : 'pies' });
+        }
+        return {
+            schemaVersion: 1, projectId: this.projectId, name,
+            documents: [...documents.values()].filter(document => this.projectDocumentFilter(document.uri)).map(document => ({ ...document, projectId: this.projectId,
+                variables: metadataSnapshot(this.variableSettings[document.uri]), parameters: metadataSnapshot(this.parameterSettings[document.uri]), functions: metadataSnapshot(this.functionSettings[document.uri]) })),
+            namespaceCode: this.namespaceCode, scriptCode: this.scriptCode,
+            solverSettings: { ...this.solverSettings, blockSolving: this.blockSolving },
+            results: this.history, selectedResultId: this.history.some(entry => entry.id === this.selectedResultId) ? this.selectedResultId : undefined, columnPreferences: Object.fromEntries(Object.entries(this.columnPreferences).filter(([id]) => this.history.some(entry => entry.id === id)))
+        };
     }
 
     clearOutput(): void { this.logs = []; this.output = ''; this.changed.fire(); }
@@ -454,7 +732,7 @@ export class PiesState {
             current[name] = merged;
         }
         store[request.uri] = current;
-        writeSetting(kind, store);
+        this.preferences.set(kind, store);
     }
 
     protected applyScriptDocument(change: NonNullable<ExecutionResult['document']>, request: AnalyzeRequest): void {

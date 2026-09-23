@@ -1,81 +1,68 @@
 # PiES → Theia feature parity
 
-Updated 2026-09-16 against application commit `e8bd62f`. The original reference is public PiES commit `e26804039e6a2de213bca52cd2fc54f26f12658b`. The first Theia port at `c7c490b` supplied the equation editor and solver but had gaps in Objects, scripting, independent panels, and the results grid. Those four areas now have their main workflows, with the remaining differences below and a detailed [roadmap and gap audit](roadmap-audit.md). This is not a claim of complete legacy compatibility.
+Updated **2026-09-23** for the modular-core/project/solve-workflow update. The original reference remains public Qt commit `e26804039e6a2de213bca52cd2fc54f26f12658b`. The earlier **2026-09-16** audit of application commit `e8bd62f` is preserved in the [historical roadmap audit](roadmap-audit.md); its listed defects and gaps are historical, not the current status below. This document does not claim complete legacy compatibility.
 
 ## Seven independent panels
 
-The original [dock wiring](../view/dock.py) defines **Script, Plot, Output on the left** and **Objects, Namespace, Graph, Results on the right**. The port now registers all seven as separate native Theia widgets, each with its own side button and **PiES → Open …** command. Panels can be moved between Theia dock areas and used together. Existing layouts are retained; saved panel order may differ from a new workspace. Independent native OS floating windows are not provided.
+The original [dock wiring](../view/dock.py) defines Script, Plot and Output on the left, and Objects, Namespace, Graph and Results on the right. All seven are separate native Theia widgets with side buttons and **PiES → Open …** commands. Their components use the public module API and focused subscriptions; registration uses a contribution registry instead of a central rendering switch. Panels dock inside Theia; detached native windows remain deferred.
 
 | Panel | Current implementation | Remaining difference |
 | --- | --- | --- |
-| **Objects** | Variables, Parameters and Functions; search across attributes; sorting; individual edits; multi-selection; select all matching objects across pages; one bulk update for guesses, bounds and units. Parameter/function units are editable. Functions are those called by the worksheet, as in Qt; Namespace shows available Python symbols. | Search uses literal words, whereas the legacy table accepted regular expressions. Invalid unit metadata is diagnosed after editing rather than rejected before committing the cell. |
-| **Script** | Monaco Python editor, Run and keyboard shortcut; supported `EqSys`/`Results` compatibility API; real worksheet changes with Undo; named history access. Original bundled script runs unchanged. | Supported adapter, not arbitrary Qt/private APIs. Script globals persist between runs; the old Script editor supplied fresh globals. See [contract](scripting-api.md). |
-| **Namespace** | Separate Monaco Python editor, Apply, unapplied-change indication, available symbols. Failed updates preserve the previous working namespace. | Old environment/code is not automatically imported. Additional libraries can be installed in the selected Python environment. |
-| **Output** | Independent cumulative console, timestamps, errors, Clear; retains the latest 200 messages. | No reproduction of the old colored side-button notification. |
-| **Results** | Named history; rename/delete; full solution-by-variable grid; choose visible columns; sort; row/column pagination; select a solution and reuse its guesses; all/chosen-column CSV; script-created and edited datasets. No 20-run history cap. | History is in-memory session state. Column choices reset when switching runs. Guess reuse requires the original worksheet URI; the old panel matched names across worksheets. |
-| **Plot** | Select axes and plot actual result rows, independently of Results. | The old panel plotted a demo sine wave. Its slider and PyQtGraph pan/zoom are not reproduced. |
-| **Graph** | Paginated equation–unknown dependencies and filtering. | No node-to-source navigation or old block/status graph modes. Their original refresh wiring was commented out; script-level structural blocking is available. |
+| **Objects** | Variables/Parameters/Functions, attribute search, sorting, individual and bulk guesses/bounds/units, selection across pages. | Literal-word search, not regex. Unit errors are diagnosed after editing. |
+| **Script** | Separate Monaco editor, explicit Run, supported `EqSys`/`Results` adapters, worksheet edits with Undo, lazy dataset access. Fresh bindings each run; persistent exports use `EqSys.namespace`. | Arbitrary Qt/private APIs are unsupported. Fresh bindings are not deep isolation of mutable Python objects. |
+| **Namespace** | Separate editor, explicit Apply, available symbols and project-scoped drafts. A failed update preserves the working namespace. | Package management and richer export controls remain deferred. |
+| **Output** | Independent timestamped log, errors and Clear; latest 200 messages. | No error badge on the side button. |
+| **Results** | Project-scoped SQLite datasets, rename/delete, retained per-run columns, sorted server pages, row selection, all/chosen-column streamed CSV and script data edits. Completed rows arrive while solving. | Guess reuse still requires the result's worksheet URI. Explicit NumPy access can materialize a large dataset. |
+| **Plot** | Actual results, axis selectors and bounded pages of up to 500 solutions via the result API. | Pan/zoom, chart export and multiple curves remain deferred. The old sine-wave demo itself is not a parity objective. |
+| **Graph** | Bounded, searchable equation–unknown connections, current block information and failed-block context. | No node-to-source navigation or full alternative graph layouts. |
 
-Primary implementations: [widget registration](../theia-extension/src/browser/pies-widget.tsx), [Objects](../theia-extension/src/browser/pies-objects.tsx), [Python/Output](../theia-extension/src/browser/pies-python.tsx), [Results](../theia-extension/src/browser/pies-results.tsx), [Plot/Graph](../theia-extension/src/browser/pies-visuals.tsx).
+Primary implementations: [panel contributions](../theia-extension/src/browser/pies-built-in-panels.tsx), [module SDK](module-api.md), [Objects](../theia-extension/src/browser/pies-objects.tsx), [Python/Output](../theia-extension/src/browser/pies-python.tsx), [Results](../theia-extension/src/browser/pies-results.tsx), [Plot/Graph](../theia-extension/src/browser/pies-visuals.tsx).
 
-Shared solve controls are now in Theia's native bottom status bar. The enlarged button always reads **Solve system**; color indicates status. Counts and settings remain available across panels, and checking runs automatically. Outline was removed at the user's request and is not a missing parity item.
+The native blue bottom bar contains the fixed **Solve system** label, readiness color, counts, settings and Stop. Elapsed time and run/block progress appear beside it. Checking is automatic. Outline was intentionally removed at the user's request.
 
-## Scripting compatibility
+## Correctness and migration rules
 
-The port now supports the original public workflows represented by the bundled script and core model methods:
+| Previously identified issue | Current behavior |
+| --- | --- |
+| Timed-out requests continued running Python | Timeout kills that owned worker and rejects its queued requests. The next request starts a fresh worker; Namespace must be reapplied. A delayed-file-write test verifies that work cannot continue after timeout. |
+| Settings form accepted values the solver rejected | Both accept tolerance `1e-14…1` and integer iterations `1…100000`; invalid requests cannot leave the worker busy. |
+| Fixed tuples/arrays became accidental sweeps | Only lists sweep. Tuples and NumPy arrays, including multidimensional arrays, stay fixed data. Use `list(array)` for an explicit sweep. Fixed arrays do not become scalar result columns. |
+| Temporary Script assignments changed future equations | Every run gets fresh bindings. Explicit `EqSys.namespace` exports persist; referenced mutable objects keep normal Python semantics. |
+| Namespace/parameter collisions reversed old results | Namespace values take precedence, matching the legacy rule; analysis warns about the collision. |
 
-- Object attributes such as `.starting_guess`, `.lower_bound`, `.upper_bound`, `.unit`, plus the current dictionary notation.
-- Equation/parameter insertion, replacement and deletion; actual worksheet text updates in either supported dialect.
-- `EqSys.functions`, `EqSys.grid.get_grid()`, grid changes, and structural `EqSys.blocking()`.
-- `Results.entries`, NumPy entry data, create/rename/delete/add/commit, and complete frontend history round trips.
-- Captured output, partial changes before an exception, and explicit errors for invalid result data. Concurrent editor changes are preserved with a separate proposed worksheet for review.
+For example, `p := np.array([1, 2])` followed by `x = np.sum(p)` now yields one solution, `x = 3`. The equivalent legacy dialect uses `p = …` and `x == …`.
 
-[The scripting reference](scripting-api.md) defines exact behavior and limits. [The runnable example](../examples/legacy-script.py) demonstrates metadata and derived datasets after solving the parameter sweep. Undo reverses a script's **worksheet text change**, not its Python globals, object metadata or result history.
+The [scripting contract](scripting-api.md) retains attribute aliases, equation/parameter insertion/deletion, legacy AST input, grid inspection and changes, structural blocking, and named result operations. Text changes support editor Undo; Undo does not reverse metadata, result transactions or arbitrary Python effects. Invalid result edits roll back in storage without duplicating history; valid earlier source/metadata edits can still be returned after a script error.
 
-Two further migration differences require attention:
-
-- **Fixed parameter arrays and tuples:** Qt treated only lists as sweeps. The port expands tuples and one-dimensional NumPy arrays as sweeps too, and rejects two-dimensional parameter arrays. For example, a fixed array `[1, 2]` whose sum was 3 can now produce two runs with 1 and 2. Defining fixed arrays in Namespace works, but worksheet-parameter compatibility is incomplete.
-- **Name collisions:** Qt merged the namespace over parameter values; the port gives worksheet parameters precedence and emits a warning. The same colliding names can therefore produce different numerical results.
-
-## Editing, solving and scale
+## Solving, projects and scale
 
 | Capability | Status |
 | --- | --- |
-| Editing, colors, completion, hover, Undo and diagnostics | Theia/Monaco plus source-ranged analysis and Problems; no Qt line-event counters. |
-| Canonical and legacy syntax | `.pies`: `=` equations / `:=` parameters. `.pies-python`: `==` equations / `=` parameters. `.py` is not automatically an equation document. |
-| 5,000-equation checking | Automated analysis and process-bridge checks; cached statement parsing and sparse graph matching. Fresh full Python runtime observation: 243 ms cold; 71.8 ms median / 76.4 ms p95 over 15 one-expression edits of a sparse chain. Excludes debounce, transport, rendering and solving. Semantic analysis still rebuilds each snapshot. |
-| Large Objects and Results views | Objects render 50 rows per page. Results default to 25 rows × 8 columns; maximum 50 × 12. Column chooser renders 40 items per page. Tests render a 5,000-object view and a 5,000-column × 200-row dataset to verify bounded output. |
-| Solve / Stop | Sparse least squares and Newton; residual verification; separate analysis/execution workers; normal cancellation with process fallback. A request timeout still leaves its Python work running; see the audit. |
-| Sweeps | Cartesian lists/tuples/1-D arrays and dependent parameters; maximum 10,000 combinations, independent of equation count. |
-| Units | Metadata for variables, parameters and functions; conservative static checks. No automatic numeric unit conversion or general proof of custom-function dimensions. |
-| Files | Native Theia open/save/search. Object metadata is keyed by document URI in browser storage. Namespace and Script drafts use browser-origin keys shared across workspaces; solver settings and result history are session-only. |
+| Editing and checking | Native Monaco colors, completion, hover, Undo and source-ranged Problems; no Qt line counters. Canonical `.pies` and explicit `.pies-python` dialects remain supported. |
+| Whole-system solving | Sparse least squares or Newton, with final residual verification. Feasibility does not establish uniqueness. |
+| Optional block execution | **Solver settings → Solve dependency blocks separately**, off by default. Matching/SCC blocks are solved in dependency order for structurally square equalities. Other structures explicitly fall back to whole-system solving. Bounds and full-system validation still apply. |
+| Progress | Elapsed clock, sweep run/block progress, completed result rows and failed-block context. |
+| Sweep preview | Static counts without execution where possible. **Preview Parameter Sweep** explicitly evaluates dynamic parameters under execution trust. Maximum 10,000 combinations. |
+| Project persistence | **Save Project…**, **Open Project…**, **Open Project Worksheet…**, **Use Workspace Project**. Portable archives include worksheets, Python source drafts, supported metadata, solver settings, datasets and column preferences. Loading never executes sources or overwrites original worksheets. |
+| Session isolation | Drafts/settings are project-scoped; stored rows and dataset operations enforce project identity. Imported projects start with a fresh Python namespace. |
+| Large result access | Database-backed IDs, bounded table/plot pages and streamed CSV. Normal Script requests transfer metadata rather than full row history. |
+| 5,000-equation checking | Cached statement parsing and sparse matching remain tested. Semantic scans still rebuild each snapshot. A 2026-09-23 sparse-chain observation measured 201 ms cold and 30 ms for one edit with 4,999 cache hits; a 5,000-block Newton solve took 1.55 s. These are local samples, not general guarantees. |
+| Units | Metadata and conservative static dimension checks; no general inference or automatic numerical conversion. |
 
-See [migration measurements](theia-migration.md#verification), [the earlier saved runtime measurements](benchmark-5000-compatibility.json), and [the fresh audit observations](roadmap-audit.md#scale-and-code-separation). The 5,000-equation example does not guarantee performance for arbitrary dense graphs or expensive nonlinear functions. Structural matching does not prove numerical rank, feasibility or uniqueness.
+See [project workflow](project-workflow.md), [headless engine](headless-engine.md), and the dated [verification record](theia-migration.md#verification).
 
-## Remaining scope
+## Module and engine boundaries
 
-The main remaining gaps include:
+The standalone `pies-core` package exposes the public `Engine` API and CLI with no Qt/Theia dependency. Parsing, analysis, parameter evaluation, namespace execution, numerical solving, job events, datasets and project archives have focused services. Runtime coordinates these and the legacy script adapters.
 
-- Block-by-block numerical execution, live run/block progress, an elapsed timer, streamed result rows and a pre-solve sweep-count preview.
-- Portable session/project saving that includes history, Python state and metadata.
-- Advanced block graph UI, extra solver plug-ins, residual-transform editors, complex or differential-equation solving.
-- Signed installers, auto-updates, public multi-user hosting, and desktop GUI verification outside the development sandbox.
+Frontend modules use the versioned `PiesModuleApi`, immutable snapshots and relevant subscriptions. Commands validate source revisions before mutations. A contributed tab supplies its metadata and renderer; module authors receive a template and mock API. The Theia host still coordinates editor lifecycle and actions; this is an explicit adapter boundary, not a claim that all orchestration has vanished. Runtime-installable third-party modules without rebuilding are deferred.
 
-The original README described several unfinished controls. File-menu callbacks, graph refresh/block wiring, solver Edit/Transform, About and Check for updates were missing or commented out. The original Stop handler did not interrupt the synchronous computation inside its QThread. These claims should not be treated as working features that must share an identical implementation.
+## Deferred groups 5 and 6
 
-Numerical implementation differs: the port solves an assembled sparse system rather than the old block solver. The UI exposes least squares and Newton. The original minimization/comparison helpers are absent, but its GUI solver selector only changed its label, so this is a backend gap rather than a lost working selector. Current defaults are tolerance `1e-8` and 200 iterations. Python environment dependencies are not automatically migrated from Qt.
+The requested scope intentionally excludes detached windows, regex search, Output badges, cross-worksheet guess reuse, source navigation from Graph, advanced plotting, and Python semantic language assistance. It also excludes indexed/generated equation systems, richer unit inference/conversion, function caches, parallel sweeps, package management, additional solver families, complex/ODE/DAE systems and distributable desktop installers. The existing desktop build is distinct from verification of its GUI outside the development sandbox.
 
-## Scope and evidence
+Some old controls were never established as working: File callbacks and graph refresh wiring were commented out, solver Edit/Transform was disconnected, and the GUI solver selector changed its label rather than connecting all backend wrappers. Closed issue status or README prose is evidence of intent, not working implementation. The original Qt GUI was not rerun for this update.
 
-This is a source and execution audit of the preserved Qt repository and local Theia port as of 2026-09-16. It excludes unpublished PiES versions, external reviews and claims inferred only from labels. The original Qt GUI was not rerun.
+## Evidence
 
-| Evidence | Weight and limits |
-| --- | --- |
-| Original signal wiring, callbacks and model methods | Primary evidence; high confidence about which controls are connected, not proof that every legacy runtime case works. |
-| Current implementation plus automated core/state/rendering/process tests | Primary implementation and execution evidence for the checked contracts. Not proof of every third-party script or numerical system. |
-| Interactive browser checks | Primary evidence for the exercised panel, bulk-edit, solve, table, Python and source-edit workflows. |
-| Original README and TODOs | Intent only; excluded as proof of working functionality. |
-
-Primary legacy sources: [app wiring](../app.py), [Objects](../view/widgets/object_table.py), [Results](../view/widgets/results.py), [equation model](../eqsys/equationsystem.py), [result manager](../eqsys/solve/result.py), [solver interface](../eqsys/solve/solver_interface.py), [controller](../controller/controller.py), [menus](../view/menu.py).
-
-The [architecture and roadmap audit](roadmap-audit.md) records remaining coupling, the original GitHub roadmap, compatibility differences, and reproduced timeout and settings-validation defects. The successful normal-path Stop tests do not cover the timeout case.
+Current source, Python regression tests, actual Node/Python worker tests and standalone wheel execution are primary evidence for the contracts above. They do not establish compatibility with every third-party script or numerical model. Historical browser and original-code observations are dated separately in [migration notes](theia-migration.md) and the [roadmap audit](roadmap-audit.md).

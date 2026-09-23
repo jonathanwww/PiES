@@ -470,31 +470,77 @@ def _plain(value):
 
 
 class ResultsEntry:
-    def __init__(self, envelope):
-        import numpy as np
+    """Legacy NumPy access is lazy and materializes only this chosen dataset."""
 
+    def __init__(self, envelope, store):
+        self._store = store
         self._envelope = copy.deepcopy(envelope)
-        result = envelope.get("result", {})
-        self.information = copy.deepcopy(result)
-        self.variables = list(result.get("columns", []))
+        self.information = copy.deepcopy(envelope["result"])
+        self.variables = list(self.information.get("columns", []))
         _validate_columns(self.variables)
-        rows = [[row.get(name, "") for name in self.variables] for row in result.get("rows", [])]
-        numeric = all(isinstance(value, (int, float)) for row in rows for value in row)
-        self.data = np.asarray(rows, dtype=float if numeric else object).reshape(len(rows), len(self.variables))
-        self.temp_results = np.full(len(self.variables), np.nan, dtype=object)
+        self._loaded_data = None
+        self._temp_results = None
 
-    def export(self, name):
+    @property
+    def dataset_id(self):
+        return self._envelope["id"]
+
+    @property
+    def data(self):
         import numpy as np
+        if self._loaded_data is None:
+            rows = [[row.get(name, "") for name in self.variables]
+                    for row in self._store.iter_rows(self.dataset_id)]
+            numeric = all(isinstance(value, (int, float)) for row in rows for value in row)
+            self._loaded_data = np.asarray(rows, dtype=float if numeric else object).reshape(len(rows), len(self.variables))
+        return self._loaded_data
 
-        _validate_name(name)
-        _validate_columns(self.variables)
-        matrix = np.asarray(self.data)
+    @data.setter
+    def data(self, value):
+        self._loaded_data = value
+
+    @property
+    def temp_results(self):
+        import numpy as np
+        if self._temp_results is None:
+            self._temp_results = np.full(len(self.variables), np.nan, dtype=object)
+        return self._temp_results
+
+    @temp_results.setter
+    def temp_results(self, value):
+        self._temp_results = value
+
+    def _matrix(self, name):
+        import numpy as np
+        matrix = np.asarray(self._loaded_data)
         if matrix.ndim != 2 or matrix.shape[1] != len(self.variables):
             raise ValueError(f"Result '{name}' data must be a matrix with one column per variable.")
-        rows = [dict(zip(self.variables, map(_plain, row))) for row in matrix]
-        result = {**self.information, "columns": list(self.variables), "rows": rows}
-        envelope = {**self._envelope, "name": name, "result": result}
-        json.dumps(envelope, allow_nan=False)
+        return matrix
+
+    def validate(self, name):
+        _validate_name(name)
+        _validate_columns(self.variables)
+        json.dumps(self.information, allow_nan=False)
+        if self._loaded_data is not None:
+            for row in self._matrix(name):
+                for value in row:
+                    _plain(value)
+        elif self.variables != self._envelope["result"]["columns"]:
+            raise ValueError("Load or assign result data before changing its variables.")
+
+    def flush(self, name):
+        self.validate(name)
+        if self._loaded_data is not None:
+            rows = (dict(zip(self.variables, map(_plain, row))) for row in self._matrix(name))
+            self._store.replace_rows(self.dataset_id, self.variables, rows)
+        if self.information != self._envelope["result"] or self.variables != self._envelope["result"]["columns"]:
+            self._store.finalize(self.dataset_id, {**self.information, "columns": list(self.variables)})
+        if name != self._envelope["name"]:
+            self._store.rename(self.dataset_id, name)
+
+    def export(self, name, preview_limit=100):
+        envelope = self._store.get(self.dataset_id, preview_limit=preview_limit)
+        envelope["name"] = name
         return envelope
 
 
@@ -509,39 +555,90 @@ def _validate_columns(columns):
 
 
 class ResultsFacade:
-    def __init__(self, runtime):
+    """Stable scripting facade over a project-scoped, disk-backed repository.
+
+    A script receives only dataset handles. Explicit `.data`/`.rows` access can
+    load a dataset; merely running a script never copies the result history.
+    """
+
+    def __init__(self, runtime, store=None):
+        from .storage import ResultStore
         self._runtime = runtime
-        self.entries = OrderedDict()
+        self.store = store if store is not None else ResultStore(project_id=getattr(runtime, "project_id", "default"))
         self.base_name = "Entry"
+        self.entries = OrderedDict()
+        self._reload()
+
+    def _reload(self):
+        self.entries = OrderedDict((envelope["name"], ResultsEntry(envelope, self.store)) for envelope in self.store.list())
 
     def import_history(self, history):
-        entries = OrderedDict()
-        for envelope in history:
-            name = envelope["name"]
-            _validate_name(name)
-            if name in entries:
-                raise ValueError(f"Result entry names must be unique: '{name}'.")
-            entries[name] = ResultsEntry(envelope)
-        self.entries = entries
+        self.store.import_history(history)
+        self._reload()
 
-    def export_history(self):
-        history = [entry.export(name) for name, entry in self.entries.items()]
-        ids = [item.get("id") for item in history]
-        if any(not isinstance(value, str) or not value for value in ids) or len(set(ids)) != len(ids):
-            raise ValueError("Result entries must have unique IDs; use Results.create_entry() to create an independent copy.")
-        return history
+    def begin_transaction(self):
+        self._reload()
+        self.store.begin()
+
+    def finish_transaction(self):
+        try:
+            identifiers = [entry.dataset_id for entry in self.entries.values()]
+            if len(set(identifiers)) != len(identifiers):
+                raise ValueError("Result entries must have unique IDs; use Results.create_entry() to create an independent copy.")
+            for name, entry in self.entries.items():
+                if not isinstance(entry, ResultsEntry) or entry._store is not self.store:
+                    raise ValueError("Use Results.create_entry() to create result entries.")
+                entry.validate(name)
+            for envelope in self.store.list():
+                if envelope["id"] not in identifiers:
+                    self.store.delete(envelope["id"])
+            # Allow a script to swap names using a temporary name without an
+            # intermediate collision when the final mapping is persisted.
+            for name, entry in self.entries.items():
+                if name != entry._envelope["name"]:
+                    self.store.rename(entry.dataset_id, f"__pies_rename_{uuid.uuid4()}")
+            for name, entry in self.entries.items():
+                entry.flush(name)
+            self.store.commit()
+        except Exception:
+            self.store.rollback()
+            self._reload()
+            raise
+        self._reload()  # Drop materialized matrices at the end of the script.
+        return self.export_history()
+
+    def export_history(self, preview_limit=0):
+        return self.store.list(preview_limit=preview_limit)
 
     def _name(self):
         number = 1
-        while f"{self.base_name} {number}" in self.entries:
+        names = set(self.entries) | self.store.names()
+        while f"{self.base_name} {number}" in names:
             number += 1
         return f"{self.base_name} {number}"
 
-    def record_solve(self, result):
+    def create_solve(self, result):
         name = self._name()
-        envelope = {"id": str(uuid.uuid4()), "name": name, "created": int(time.time() * 1000), "result": copy.deepcopy(result)}
-        self.entries[name] = ResultsEntry(envelope)
+        envelope = {"id": str(uuid.uuid4()), "name": name, "created": int(time.time() * 1000),
+                    "projectId": self.store.project_id, "configuration": result.get("configuration", 0), "result": result}
+        metadata = self.store.create(envelope)
+        self.entries[name] = ResultsEntry(metadata, self.store)
         self.entries.move_to_end(name, last=False)
+        return metadata
+
+    def append_solve(self, dataset_id, row):
+        return self.store.append(dataset_id, [row])
+
+    def record_solve(self, result):
+        if result.get("datasetId"):
+            metadata = self.store.finalize(result["datasetId"], result)
+            name = metadata["name"]
+            self.entries[name] = ResultsEntry(metadata, self.store)
+            self.entries.move_to_end(name, last=False)
+        else:
+            metadata = self.create_solve(result)
+            name = metadata["name"]
+        result.update(datasetId=metadata["id"], rowCount=metadata["result"]["rowCount"])
         return name
 
     @property
@@ -553,14 +650,17 @@ class ResultsFacade:
         if not self.entries:
             return []
         name, entry = next(iter(self.entries.items()))
-        return entry.export(name)["result"]["rows"]
+        if entry._loaded_data is not None:
+            return [dict(zip(entry.variables, map(_plain, row))) for row in entry._matrix(name)]
+        return list(self.store.iter_rows(entry.dataset_id))
 
     def create_entry(self, variables):
         variables = list(variables)
         _validate_columns(variables)
-        return self.record_solve({"uri": self._runtime.eqsys.uri, "version": self._runtime.eqsys.version,
-                                  "columns": list(variables), "rows": [], "success": True,
-                                  "message": "Created by script", "residualNorm": 0.0, "elapsedMs": 0.0})
+        result = {"uri": self._runtime.eqsys.uri, "version": self._runtime.eqsys.version,
+                  "columns": variables, "rows": [], "success": True,
+                  "message": "Created by script", "residualNorm": 0.0, "elapsedMs": 0.0}
+        return self.create_solve(result)["name"]
 
     def rename_entry(self, old_name, new_name):
         _validate_name(new_name)
@@ -571,7 +671,8 @@ class ResultsFacade:
         self.entries = OrderedDict((new_name if name == old_name else name, entry) for name, entry in self.entries.items())
 
     def delete_entry(self, name):
-        del self.entries[name]
+        entry = self.entries.pop(name)
+        self.store.delete(entry.dataset_id)
 
     def add_results(self, name, variables, results):
         variables, results = list(variables), list(results)
@@ -585,5 +686,9 @@ class ResultsFacade:
     def commit_results(self, name):
         import numpy as np
         entry = self.entries[name]
-        entry.data = np.vstack([entry.data, entry.temp_results])
-        entry.temp_results = np.full(len(entry.variables), np.nan, dtype=object)
+        values = list(map(_plain, entry.temp_results))
+        if entry._loaded_data is None:
+            self.store.append(entry.dataset_id, [dict(zip(entry.variables, values))])
+        else:
+            entry.data = np.vstack([entry.data, values])
+        entry._temp_results = None

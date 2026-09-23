@@ -17,6 +17,7 @@ function loadCompiled(path, dependencies) {
     const exports = {};
     vm.runInNewContext(readFileSync(path, 'utf8'), {
         exports,
+        setInterval(callback) { return { callback }; }, clearInterval() {},
         require(name) {
             assert.ok(Object.hasOwn(dependencies, name), `Unexpected dependency: ${name}`);
             return dependencies[name];

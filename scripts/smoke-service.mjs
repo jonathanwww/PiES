@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,7 +9,8 @@ import { generateWorksheet } from './generate-stress.mjs';
 
 const require = createRequire(import.meta.url);
 const { PiesServiceImpl } = require('../theia-extension/lib/node/pies-service.js');
-const service = new PiesServiceImpl();
+const directory = mkdtempSync(join(tmpdir(), 'pies-service-'));
+const service = new PiesServiceImpl(undefined, join(directory, 'results.sqlite'));
 const times = [];
 
 function request(text, version = 1, uri = 'file:///pies-smoke.pies', extra = {}) {
@@ -150,7 +154,8 @@ print(EqSys.grid.get_grid())
                 assert.equal(renamed.result.rows[row][column], solved.rows[row][column] + 1);
             }
         }
-        assert.deepEqual(script.results.find(entry => entry.id === archived.id), archived, 'Unchanged history should round-trip intact');
+        const archivedStored = script.results.find(entry => entry.id === archived.id);
+        assert.deepEqual(archivedStored, { ...archived, projectId: archivedStored.projectId, result: { ...archived.result, datasetId: archived.id } }, 'Unchanged values/metadata survive import; each imported entry owns an independent dataset');
 
         // PiesState applies the returned source and metadata to the next editor
         // snapshot. Analysis runs in a separate process, so exercise that boundary.
@@ -177,6 +182,7 @@ EqSys.variables['x'].starting_guess = 3
 Results.rename_entry('Adjusted', 'Before error')
 def script_gain(value):
     return 3 * value
+EqSys.namespace['script_gain'] = script_gain
 raise ValueError('intentional smoke stop')
 `, scriptDocument, scriptHistory);
         assert.match(script.error, /changes made before the error were retained/);
@@ -244,4 +250,5 @@ try {
 } finally {
     clearTimeout(watchdog);
     service.dispose();
+    rmSync(directory, { recursive: true, force: true });
 }

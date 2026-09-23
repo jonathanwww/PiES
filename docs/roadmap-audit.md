@@ -1,14 +1,41 @@
 # PiES functionality, architecture and roadmap audit
 
+## Implementation update — 2026-09-23
+
+The user authorized groups **1–4** of the accumulated plan, with block solving exposed as a setting, and explicitly deferred groups **5–6**. The update below supersedes the old status findings. The complete **2026-09-16** source/issue audit remains preserved afterward; phrases such as “current defect” in that historical section refer to commit `e8bd62f`, not today's implementation. The GitHub issue counts and contents were last researched on that earlier date and were not rechecked for this implementation update.
+
+| Authorized group | Implemented | Boundary / remaining qualification |
+| --- | --- | --- |
+| **1. Correctness and compatibility** | Timeouts terminate owned Python workers; queued requests reject and a fresh process can start. Settings ranges agree. Lists sweep; fixed tuples/arrays do not. Script bindings are fresh; persistent exports use `EqSys.namespace`. Namespace names win collisions with a warning. | User code still has ordinary Python permissions and mutable-reference semantics. A hard reset loses live namespace state; prior committed dataset rows remain stored. |
+| **2. Modular foundation** | Standalone `Engine` API/CLI and installable Qt-free package; separate analysis, grid, namespace, solver, job, dataset and project services. Versioned module SDK, immutable snapshots, focused subscriptions, revision checks, contributed tab registration, template and mock. Built-in panels use the same API. | Host state still coordinates editor/workbench behavior. Existing compatibility adapters intentionally access internal document helpers. No claim of arbitrary hot-installable modules or complete elimination of coordination code. |
+| **3. Saving and large results** | Portable `.pies-project` source/data archives, project-scoped drafts/settings/metadata, SQLite datasets, page queries, storage-side sorting, streamed CSV, retained result columns and lazy Script datasets. | Archives save source and supported data, not arbitrary live Python objects or installed environments. Explicit NumPy `.data` access still materializes the requested matrix. |
+| **4. Solving workflow** | Off-by-default **Solve dependency blocks separately** setting; dependency-ordered SCC execution; bounds and whole-system residual validation; explicit fallback. Elapsed/run/block progress, arriving rows, failed-block context, static and explicitly requested dynamic sweep previews. Fixed **Solve system** label retained. | Block execution applies to structurally square equalities. Other systems fall back; Newton's own square/equality restriction still applies. Previewing dynamic parameters executes them and may repeat stateful effects when Solve runs later. |
+
+User-facing instructions: [project workflow](project-workflow.md). Developer contracts: [module API](module-api.md), [headless engine](headless-engine.md), [scripting API](scripting-api.md). The [current parity table](feature-parity.md) is the current source of truth for implemented versus deferred behavior.
+
+### Deferred by request
+
+Group 5 remains deferred: detached windows, regex Objects search, Output error badges, cross-worksheet guess reuse, Graph source navigation, advanced plotting and Python completion/signature/type services. Group 6 remains deferred: indexed/generated equations and collections, broader units, parallel sweeps/caches/further incremental semantics, environment/package management, extra numerical families, complex/differential systems, packaged desktop distribution and runtime installation of modules without a rebuild.
+
+### Verification for this update
+
+Primary execution evidence includes Python core/compatibility/storage/project/wire tests and actual Node/Python integration. New checks cover fixed arrays, fresh Script bindings, collision precedence, coupled block order, fallback/failure, dataset paging during an active solve, guarded mutations, project isolation, archive round-trip without executing sources, and malformed-request recovery. A warmed-worker timeout test uses a 60 ms limit against a delayed 400 ms file write; the process is killed, the file does not appear, queued work rejects and a new worker starts cleanly. This specifically replaces the old reproduced timeout defect.
+
+The standalone wheel was built and used outside the repository to solve a model without importing Qt. A local 5,000-equation sparse-chain probe measured about 201 ms cold analysis and 30 ms after one edit (4,999 cached statements); optional 5,000-block Newton execution completed in about 1.55 s with maximum residual `4.55e-13`. These are single local observations, excluding browser overhead, not guarantees for dense systems or expensive user functions. Existing 5,000-equation regression tests remain required.
+
+The original Qt GUI was not rerun. Historical browser and platform limitations remain dated in [migration verification](theia-migration.md#verification); implementation and automated tests should not be presented as a new full graphical walkthrough.
+
+## Historical audit — 2026-09-16 (superseded status snapshot)
+
 Reviewed on **2026-09-16** against Theia application commit **`e8bd62f`** and preserved Qt baseline **`e26804039e6a2de213bca52cd2fc54f26f12658b`**. This review changes documentation only.
 
-## Assessment
+### Assessment
 
 All seven original panels are present, and the main Objects, Script and Results workflows are implemented. Exact behavior is not fully compatible. The most consequential gaps are fixed-array parameter semantics, block-by-block numerical execution, live solve progress, complete project persistence and large-result storage. Two current defects also need correction: worker timeouts and inconsistent solver-settings validation.
 
 The old roadmap contains unfinished ideas as well as tasks that the port now addresses. A closed issue, README claim or visible control was not counted as proof that the feature worked. The original Qt GUI was not rerun.
 
-## Working legacy behavior still missing or changed
+### Working legacy behavior still missing or changed
 
 | Capability | Original evidence | Current behavior and consequence |
 | --- | --- | --- |
@@ -25,7 +52,7 @@ The old roadmap contains unfinished ideas as well as tasks that the port now add
 | **Additional solver helpers** | [Numerical wrappers](../eqsys/solve/solvers.py) include minimization and solver comparison; an isolated minimization probe succeeded. | Current numerical choices are least squares and Newton. The old GUI selector only changed its label, so additional wrappers are missing backend capability, not a lost working GUI selector. |
 | **Plot interactions** | [Qt Plot](../view/widgets/plot.py) was a sine-wave demo with a slider and PyQtGraph interactions. | [Theia Plot](../theia-extension/src/browser/pies-visuals.tsx) plots actual result rows with axis selectors, but lacks interactive pan/zoom, export and richer scientific-chart controls. Restoring the demo itself has little product value. |
 
-### Concrete parameter compatibility example
+#### Concrete parameter compatibility example
 
 Legacy worksheet:
 
@@ -43,14 +70,14 @@ x = np.sum(p)
 
 The legacy helper probe evaluated one solution, `x = 3`. The current runtime produced two runs, `x = 1` and `x = 2`. A tuple has the same difference; a 2-D array previously usable as fixed data is rejected. Defining `p` in Namespace preserves the fixed-array calculation in the current app. These probes establish the specific semantic difference, not full execution parity of the old GUI.
 
-## Current defects, separate from missing features
+### Current defects, separate from missing features
 
 1. **A request timeout leaves Python running.** [PythonWorker.request](../theia-extension/src/node/python-worker.ts) removes the pending request and rejects its promise without stopping the process. [Service cleanup](../theia-extension/src/node/pies-service.ts) clears the active operation, so subsequent Stop has no active job to cancel. A fresh isolated probe used a harmless 500 ms sleep and a shortened 60 ms request timeout: rejection occurred after 62 ms, the next health request waited another 451 ms, and the script's later assignment was present. The probe worker was disposed. Production solve and Python-execution limits are longer; the lifecycle defect is the same.
 2. **Settings validation differs between UI and backend.** [Frontend validation](../theia-extension/src/browser/pies-state.ts) accepts any finite positive tolerance and positive safe-integer iteration count. [Runtime validation](../pies_core/runtime.py) permits tolerance only from `1e-14` to `1`, and iterations from `1` to `100000`. For example, tolerance `2` or `100001` iterations passes the form's validator but is rejected by Solve. Both backend failures were reproduced. Use one shared contract for the accepted ranges.
 
 The earlier settings-notification defect is **fixed**: `updateSolverSettings` atomically validates, increments the configuration revision and notifies consumers. It should not remain on the unresolved list. Normal Stop and forced-process fallback also exist; their success does not cover the timeout path above.
 
-## Original TODO list
+### Original TODO list
 
 The public list currently contains **one open issue and 21 closed issues**. The open [Roadmap #24](https://github.com/jonathanwww/PiES/issues/24), opened 2023-08-04, is the main wishlist. Its requests map to the port as follows; this review does not change GitHub issue statuses.
 
@@ -78,7 +105,7 @@ Selected closed issues reinforce scope, not completion: [#18](https://github.com
 
 Several apparent omissions were never established as working old features: file-menu save/load callbacks and graph refresh/mode callbacks were commented out; settings tabs were empty; solver Edit/Transform actions were disconnected. The old Help dialog pointed to a nonexistent text path. Its Stop used QThread exit without interrupting numerical computation. README claims of general equation collections, complex or correct inequality solving do not outweigh those implementation limits. Current `<=`/`>=` feasibility checks, source diagnostics and real-results plotting improve on those areas.
 
-## Scale and code separation
+### Scale and code separation
 
 A fresh local `Runtime.analyze` observation on a **5,000-equation sparse chain** measured **243 ms cold**, then **71.8 ms median / 76.4 ms p95** over 15 one-expression edits, with 4,999 parsed statements reused per edit. This includes Python analysis but excludes RPC transport, the 180 ms debounce, browser rendering and numerical solving. Confidence is high for this measured case and moderate for generalizing to other sparse documents; it establishes no bound for dense graphs or expensive functions. [Earlier saved measurements](benchmark-5000-compatibility.json) are a separate run.
 
@@ -94,7 +121,7 @@ The old line-count bookkeeping has been replaced. However, [statement caching](.
 
 **Result rendering is bounded; storage is not.** Complete history remains in browser memory and is sent with Script requests. The compatibility adapter copies result envelopes/data and builds NumPy matrices. CSV is assembled in memory too. A 10,000-row sweep limit combined with 5,000 columns is still a large dataset. Persisted datasets referenced by ID, paged retrieval and streamed export would address this without changing the panel UI.
 
-## Recommended implementation order
+### Recommended implementation order
 
 1. **Correctness:** stop timed-out workers, align settings bounds, and distinguish fixed arrays/tuples from sweep axes. Specify migration behavior for namespace collisions and Script globals.
 2. **Daily workflow:** add portable project saving with workspace-scoped drafts and a result-storage service; retain each result's column choices. These also create useful module boundaries.
@@ -102,7 +129,7 @@ The old line-count bookkeeping has been replaced. However, [statement caching](.
 4. **Authoring:** implement indexed/generated equations with explicit semantics, and connect Python language assistance. Keep the 5,000-equation regression checks.
 5. **Secondary parity and polish:** detached windows, regex search, Output badge, richer plotting, graph source navigation and distributable desktop builds. Prioritize these according to actual usage.
 
-## Search boundaries and evidence quality
+### Search boundaries and evidence quality
 
 Search question: what implemented Qt functionality, current defects, and original planned capabilities remain absent or materially different in the local Theia port?
 

@@ -9,10 +9,10 @@ Open an equation worksheet, then open **PiES → Open Script**. Paste Python int
 Scripts run explicitly in the local Python execution worker. Workspace Trust must allow execution. Python imports, functions and other code run with that process's permissions; this is not a Python sandbox. Live equation analysis does not execute scripts or parameter expressions.
 
 - `EqSys` represents the worksheet active when the script starts. Keep the intended `.pies` or `.pies-python` worksheet open and active before running a script.
-- `Results.entries` contains the complete current frontend result history, including named runs from other worksheets.
-- Scripts share the equation namespace. Defined functions and constants become available to subsequent analysis and solves. Use distinct names for temporary script values: assigning to a name used as an equation unknown can turn that name into a namespace constant.
-- **Apply namespace** evaluates a fresh namespace; a failed update preserves the previous working namespace. Applying it successfully replaces earlier script-defined globals.
-- **Stop** during a script terminates its execution process. Reapply your namespace afterward. A stopped script cannot return its pending object or worksheet changes.
+- `Results.entries` contains dataset handles for the active project, including runs from its other worksheets. Ordinary Script requests carry no result-row history. Accessing `entry.data` or `Results.rows` explicitly loads that dataset.
+- Each Script run receives fresh global bindings with access to the scientific namespace and `EqSys`/`Results`. Plain assignments and definitions are temporary and do not become solver symbols. Persist intentionally with `EqSys.namespace['factor'] = 3`, `EqSys.namespace['my_function'] = my_function`, or the Namespace editor. Existing mutable objects retain normal shared-reference mutation semantics; fresh bindings are not deep isolation of arbitrary Python objects.
+- **Apply namespace** evaluates a fresh namespace; a failed update preserves the previous working namespace. Applying it successfully replaces earlier explicit namespace exports.
+- **Stop** or a request timeout during a script terminates its execution process. Reapply your namespace afterward. A stopped script cannot return its pending object or worksheet changes; its uncommitted result transaction rolls back. Previously completed solve rows remain stored on disk.
 
 ## Equation-system objects
 
@@ -126,9 +126,9 @@ print(blocks)                 # List of sets of equation source strings.
 print(list(graph.edges()))    # NetworkX directed dependency graph.
 ```
 
-`get_grid()` explicitly evaluates parameter expressions. It returns Cartesian sweep combinations, with dependent parameters evaluated in dependency order; scalar parameters are omitted from the returned grid dictionaries. Without sweep parameters it returns `[{}]`. `grid.variables` is a computed snapshot; use `assign` or `clear` to change the grid. `grid.variables` and parameter `.grid` also evaluate expressions, so repeated reads can repeat user-defined function calls. Lists, tuples and one-dimensional NumPy arrays can supply sweep values. The current runtime limits expansion to **10,000 rows**; this is separate from the number of equations.
+`get_grid()` explicitly evaluates parameter expressions. It returns Cartesian sweep combinations, with dependent parameters evaluated in dependency order; scalar parameters are omitted from the returned grid dictionaries. Without sweep parameters it returns `[{}]`. `grid.variables` is a computed snapshot; use `assign` or `clear` to change the grid. `grid.variables` and parameter `.grid` also evaluate expressions, so repeated reads can repeat user-defined function calls. Only lists supply sweep values. Tuples and NumPy arrays are fixed data, including multidimensional arrays; use `list(array)` or `list(tuple_value)` to sweep explicitly. Fixed data is available to expressions but omitted from scalar result columns. Namespace names take precedence over colliding worksheet parameters, with a diagnostic warning. The current runtime limits expansion to **10,000 rows**; this is separate from the number of equations.
 
-`EqSys.blocking()` returns the blocks alone. Blocks come from structural matching and strongly connected components, ordered by dependency. They do not prove numerical rank, feasibility or uniqueness. The solver still solves the assembled system rather than exposing the old block-solver internals.
+`EqSys.blocking()` returns the blocks alone. Blocks come from structural matching and strongly connected components, ordered by dependency. They do not prove numerical rank, feasibility or uniqueness. The solver uses the assembled system by default. **Solver settings → Solve dependency blocks separately** enables numerical block execution for structurally square equalities, with explicit whole-system fallback for other systems. The entire residual is verified afterward. `EqSys.blocking()` remains structural inspection; it does not start a solve. Static sweep previews do not evaluate code; **PiES → Preview Parameter Sweep** is the separate explicit preflight command.
 
 ## Named result datasets
 
@@ -143,8 +143,8 @@ for name, entry in Results.entries.items():
 | Entry field | Meaning |
 | --- | --- |
 | `entry.variables` | Ordered column names, including sweep parameters and solved variables. Names must be unique, nonempty strings. |
-| `entry.data` | Two-dimensional NumPy array: rows are solutions, columns correspond to `variables`. Numerical tables use floating-point data; mixed tables can use object data. |
-| `entry.information` | Result metadata dictionary: worksheet `uri` and `version`, `success`, `message`, `residualNorm`, `elapsedMs`, and optional `output`. It initially also contains the original `columns` and `rows`. |
+| `entry.data` | Lazily loaded two-dimensional NumPy array: rows are solutions, columns correspond to `variables`. Accessing it deliberately materializes that dataset. Numerical tables use floating-point data; mixed tables can use object data. |
+| `entry.information` | Result metadata dictionary: worksheet `uri` and `version`, `success`, `message`, `residualNorm`, `elapsedMs`, and optional `output`. It also identifies the stored `datasetId` and `rowCount`; ordinary metadata has `rows: []`, not a copy of the full dataset. |
 | `entry.temp_results` | Working row populated by `add_results` and appended by `commit_results`. Normally use those methods. |
 
 Edit cell values through `entry.data`. On return, `variables` and `data` determine the exported columns and rows; changing `information['rows']` or `information['columns']` does not replace the table. Editing data does not recompute convergence or residual metadata. A script-created dataset likewise has not been checked by the solver.
@@ -182,15 +182,17 @@ Do not copy an entry object into a second dictionary key: the duplicated interna
 
 ## Applying changes, errors and Undo
 
-When a script finishes, the frontend receives its metadata, result history and any changed worksheet text. Changes to existing result names retain their frontend IDs. Worksheet edits carry the **original source version**, not a fabricated later version.
+When a script finishes, the frontend receives object/dataset metadata and any changed worksheet text. It fetches visible result pages separately. Valid edits to materialized arrays are committed to the dataset store and temporary matrices are released; ordinary requests do not transfer all rows. Explicit legacy history-import callers retain bounded previews for compatibility. Changes to existing result names retain their frontend IDs. Worksheet edits carry the **original source version**, not a fabricated later version.
 
 - If the same worksheet is still open at that version, source changes enter its editor as one undoable replacement. **Undo in that worksheet reverses the text change**. It does not reverse result history, variable settings, Python globals, or other effects of the script.
 - If the worksheet changed or closed while the script ran, PiES preserves the current editor text. The Script panel offers **Open proposed worksheet** so you can review the script's proposed text separately.
 - Manual metadata edits made while Python was running take precedence over conflicting returned script metadata.
 - If a script raises an exception, valid changes made before the exception are retained and returned, together with captured output and the error. Scripts are not transactions.
-- If result changes cannot be exported—for example, because a matrix has the wrong shape—the entire result history is restored to its pre-script state. Valid source and metadata changes still return, and the error explains the discarded result edits. Invalid metadata is rejected or repaired rather than silently sending invalid JSON.
+- If result changes cannot be validated—for example, because a matrix has the wrong shape—the result transaction rolls back to its pre-script state without copying all history. Valid source and metadata changes still return, and the error explains the discarded result edits. Invalid metadata is rejected or repaired rather than silently sending invalid JSON.
 
-Result history and the execution namespace are session state, not a saved project bundle. Save worksheet files and export result tables you need to retain.
+Result history is stored on disk and scoped to the project. **PiES → Save Project…** includes datasets, supported metadata, solver settings and Namespace/Script source text. **Open Project…** restores those sources without executing them; use **Apply namespace** when ready. A project is a data/source archive, not a dump of live Python objects, imported packages or custom Python-only attributes. See [project workflow](project-workflow.md).
+
+To use the core from a Python program, use the separate public [Engine API](headless-engine.md). To build a tab, use the [module API](module-api.md); the compatibility facade is intended for trusted scripts rather than frontend modules.
 
 ## Compatibility boundaries and evidence
 

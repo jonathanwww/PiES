@@ -15,16 +15,21 @@ export class PiesStatusBarContribution implements FrontendApplicationContributio
     @inject(StatusBar) protected readonly statusBar!: StatusBar;
     @inject(PiesState) protected readonly state!: PiesState;
     protected readonly disposables = new DisposableCollection();
+    protected clock: ReturnType<typeof setInterval> | undefined;
+    protected lastProgressAt = 0;
+    protected lastProgress: unknown;
     protected dialog: PiesSolverSettingsDialog | undefined;
     protected readonly published = new Map<string, string>();
 
     onStart(): void {
         this.disposables.push(this.state.onDidChange(() => this.update()));
+        this.clock = setInterval(() => { if (this.state.busy) { this.update(); } }, 500);
         this.update();
     }
 
     onStop(): void {
         this.dialog?.close();
+        if (this.clock) { clearInterval(this.clock); }
         this.disposables.dispose();
         for (const id of Object.values(IDS)) { void this.statusBar.removeElement(id); }
     }
@@ -64,7 +69,7 @@ export class PiesStatusBarContribution implements FrontendApplicationContributio
             tooltip: `${detail}${status.canSolve ? '\nSolve: F9' : ''}`,
             accessibilityInformation: { label: `Solve system. ${status.label}${blocked ? '. Unavailable' : ''}`, role: 'button' }
         });
-        if (busy) {
+        if (busy && this.state.busy !== 'project') {
             this.publish(IDS.stop, { text: '$(debug-stop) Stop', priority: 9999, command: 'pies.stop', className: 'pies-stop-control', tooltip: 'Stop calculation (Shift+F9)', accessibilityInformation: { label: 'Stop calculation', role: 'button' } });
         } else if (this.published.delete(IDS.stop)) { void this.statusBar.removeElement(IDS.stop); }
         this.publish(IDS.settings, {
@@ -72,12 +77,19 @@ export class PiesStatusBarContribution implements FrontendApplicationContributio
             command: busy ? undefined : SETTINGS, tooltip: busy ? 'Solver settings are available when the calculation finishes.' : 'Solver settings',
             accessibilityInformation: { label: 'Solver settings', role: 'button' }
         });
+        const progress = this.state.progress;
+        if (progress !== this.lastProgress) { this.lastProgress = progress; this.lastProgressAt = Date.now(); }
+        const elapsed = progress ? Math.floor((progress.elapsedMs + (busy ? Date.now() - this.lastProgressAt : 0)) / 1000) : 0;
+        const live = this.state.busy === 'solve' && progress ? `${elapsed}s${progress.totalRuns ? ` · run ${progress.run || 0}/${progress.totalRuns}` : ''}${progress.totalBlocks ? ` · block ${progress.block || 0}/${progress.totalBlocks}` : ''}` : '';
+        const sweep = this.state.sweepPreview;
+        const sweepText = !busy && sweep?.count !== null && sweep?.count !== undefined ? ` · ${sweep.count.toLocaleString()} sweep ${sweep.count === 1 ? 'run' : 'runs'}` : '';
+        const summary = counts + (live || status.label) + sweepText;
         const summaryCommand = this.state.validationError ? RETRY_CHECK : status.errors || status.warnings ? 'problemsView:toggle' : undefined;
         this.publish(IDS.summary, {
-            text: counts + status.label, priority: 9997, className: 'pies-equation-summary',
+            text: summary, priority: 9997, className: 'pies-equation-summary',
             command: summaryCommand,
             tooltip: `${detail}${this.state.validationError ? '\nClick to retry the equation check.' : status.errors || status.warnings ? '\nClick to open Problems.' : ''}`,
-            accessibilityInformation: { label: counts + status.label, role: summaryCommand ? 'button' : 'status' }
+            accessibilityInformation: { label: summary, role: summaryCommand ? 'button' : 'status' }
         });
     }
 
