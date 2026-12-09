@@ -2,7 +2,7 @@
 
 PiES is an equation workbench built on **Eclipse Theia 1.75**, with a standalone Python engine and a versioned API for independently registered workbench modules. Write equations, inspect unknowns and parameters, set guesses/bounds/units, solve parameter sweeps, plot results, and use Python functions in the same workspace.
 
-The original Qt application remains in `app.py`, `view/`, `controller/`, and `eqsys/`. The Theia application does **not** import Qt or use the old line counters. See [the original documentation](docs/legacy-qt.md) and [migration notes](docs/theia-migration.md).
+The application uses Theia with the standalone `pies_core` Python engine. The former Qt application and its launch instructions have been removed. The supported Qt-free `EqSys`/`Results` scripting API remains available; see the [scripting contract](docs/scripting-api.md) and [migration notes](docs/theia-migration.md).
 
 ## Quick start
 
@@ -91,6 +91,8 @@ See the [supported scripting API and examples](docs/scripting-api.md) for the av
 
 Tabs register through `PiesPanelContribution` and consume the versioned `PiesModuleApi`. They read immutable snapshots, subscribe to relevant changes and request validated actions; built-in panels use this same interface. New modules do not need to import `PiesState` or edit a central rendering switch. See the [module-author guide and mock/template](docs/module-api.md).
 
+For changes to the host itself, the [code map](docs/code-map.md) explains the frontend, state domains, backend, and the lifecycle rules covered by regression tests.
+
 The Python package is independently installable with `python -m pip install .` and exposes `from pies_core import Engine`. `pies-core solve model.pies --block-solving` runs without Theia or Qt. Analysis, parameter evaluation, namespace execution, solving, jobs and result/project storage are separate services. See the [headless engine API](docs/headless-engine.md).
 
 ## Large documents
@@ -103,10 +105,11 @@ yarn benchmark
 node scripts/generate-stress.mjs
 ```
 
-`yarn test` compiles the extension, then runs the regression suites:
+`yarn test` checks source formatting, compiles the extension, then runs the regression suites:
 
 - `yarn test:core` — Python parsing, analysis, numerical solving, and scripting.
 - `yarn test:state` — stale snapshots, metadata, source edits/Undo, execution, and cancellation.
+- `yarn test:language` — editor subscriptions, diagnostics, completion, hover, and cleanup.
 - `yarn test:solve-status` — readiness, solver restrictions, structural warnings and stale-result colors.
 - `yarn test:status-bar` — shared controls, keyboard activation, settings lifecycle and native status items.
 - `yarn test:objects` — bounded rendering, search, sorting, selection, and bulk editing.
@@ -114,10 +117,20 @@ node scripts/generate-stress.mjs
 - `yarn test:service` — Python process bridge and integration smoke tests.
 - `yarn test:modules` — module registration, snapshot isolation, focused subscriptions and mock-host behavior.
 - `yarn test:platform-service` — jobs, live pages, project/CSV workflows, isolation and worker timeout recovery.
+- `yarn test:workflow` — the real SDK/state/Node/Python path through edits, failures, cancellation, durable reopening, and project isolation.
+- `yarn test:browser` — a separate mounted Theia/Monaco acceptance check through typing, validation, object/settings edits, solving, result reuse, and portable project save/open.
 
-Run `yarn typecheck` before invoking an individual suite other than `test:core`; those suites use the compiled extension. Frontend regression tests use host/model doubles and do not replace graphical application checks.
+Run `yarn typecheck` before individual Node regression suites; they use the compiled extension. For the browser check, run `yarn build` first and install Chrome with `yarn puppeteer browsers install chrome`, or set `PUPPETEER_EXECUTABLE_PATH` to an existing Chrome executable. The browser check creates and removes an isolated workspace, database, configuration and Chrome profile; it does not edit `examples/` or your project data. Screenshots and logs are written to `.pies-data/browser-test/` (override with `PIES_BROWSER_ARTIFACTS`).
+
+`yarn test:ci` runs the regression suites, builds the browser application, then runs the browser check. The GitHub Actions quality workflow runs this gate for pushes and pull requests and uploads browser evidence. Local tests require permission to start a localhost server and launch Chrome. The browser check covers one workflow; desktop/Electron packaging, other browsers and comprehensive visual/accessibility behavior are separate verification work.
 
 The stress generator creates a worksheet for interactive testing; pass `--force` to replace the checked-in example. The Python benchmark measures cold analysis and repeated one-equation edits. The service smoke test includes worker/serialization overhead. Results and limitations are recorded in [migration notes](docs/theia-migration.md).
+
+### Formatting contributions
+
+Run `yarn format` after changing TypeScript or React components. The pinned Prettier version formats the active extension and module template with four-space indentation and a 100-column target. `yarn format:check` verifies the same files without editing them and runs first in `yarn test`. Generated code, dependencies, Python source and example worksheets are outside this command's scope. Keep UI components and state services focused on one responsibility; formatting alone does not make a large component easier to maintain.
+
+For a module copied outside `templates/pies-module`, format its source explicitly with `yarn prettier --write 'path/to/module/src/**/*.{ts,tsx}'` from the repository root, or add its source directory to both formatting scripts.
 
 ## Repository layout
 

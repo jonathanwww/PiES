@@ -9,7 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from .grid import sweep_preview
-from .language import Parsed, Statement, logical_statements, parse_statement, utf16_len
+from .language import Parsed, Statement, logical_statements, parse_statement
 
 
 SCIENTIFIC_FUNCTIONS = {

@@ -5,6 +5,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 from pies_core import Engine
 from pies_core.analysis import Analyzer
 from pies_core.solving import dependency_blocks, validate_settings
@@ -73,6 +75,25 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["failedBlock"], "block-1")
         self.assertEqual([block["status"] for block in result["blocks"]], ["failed", "blocked"])
         self.assertIn("Line 1", result["message"])
+
+    def test_non_finite_residuals_cannot_satisfy_equations_or_constraints(self):
+        for operator in ("=", "<=", ">="):
+            for expression in ("np.sqrt(-1)", "np.inf", "-np.inf"):
+                with self.subTest(operator=operator, expression=expression):
+                    with np.errstate(invalid="ignore"):
+                        result = self.engine.solve(f"{expression} {operator} x")
+                    self.assertFalse(result["success"])
+                    self.assertIn("Line 1: Non-finite residual.", result["message"])
+                    self.assertEqual(result["rowCount"], 0)
+
+    def test_equations_and_constraints_still_require_real_scalars(self):
+        for operator in ("=", "<=", ">="):
+            for expression in ("np.array([1, 2])", "1j"):
+                with self.subTest(operator=operator, expression=expression):
+                    result = self.engine.solve(f"{expression} {operator} x")
+                    self.assertFalse(result["success"])
+                    self.assertIn("Line 1: Each equation must evaluate to a real scalar.", result["message"])
+                    self.assertEqual(result["rowCount"], 0)
 
     def test_block_fallback_is_explicit(self):
         for text in ("x = 1\nx = 2", "x >= 2\nx <= 3"):

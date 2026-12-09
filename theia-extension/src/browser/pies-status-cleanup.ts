@@ -10,7 +10,7 @@ const EDITOR_CONTROLS = new Set([
     'editor-status-tabbing-config',
     'editor-status-language',
     'editor-language-status-items',
-    'editor-formatter-status'
+    'editor-formatter-status',
 ]);
 
 /**

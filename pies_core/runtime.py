@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-import contextlib
 import io
 import os
 import sys
 import threading
 
 from .analysis import Analyzer
-from .compatibility import EquationSystemFacade, MetadataObject, ResultsFacade
+from .compatibility import EquationSystemFacade, MetadataObject
 from .grid import ParameterService
 from .jobs import JobEvents, SolveCancelled
-from .namespace import NamespaceService, scientific_namespace
+from .namespace import NamespaceService, capture_output, execution_lock, scientific_namespace
+from .results import ResultService
 from .solving import SolverService
 from .storage import ResultStore
 
@@ -33,7 +33,8 @@ class Runtime:
         self.namespace = scientific_namespace()
         self._current_request = {"uri": "untitled:pies", "version": 0, "text": ""}
         self.result_store = result_store if result_store is not None else ResultStore(os.getenv("PIES_RESULT_STORE"), project_id=project_id)
-        self.results = ResultsFacade(self, self.result_store)
+        self.result_service = ResultService(self.result_store)
+        self._script_results = None
         self.eqsys = EquationSystemFacade(self)
         self._metadata_by_uri: dict[str, dict[str, dict]] = {}
         self._unit_metadata_by_uri: dict[str, dict[str, dict]] = {}
@@ -60,9 +61,18 @@ class Runtime:
             self._unit_metadata_by_uri.clear()
             self._active_uri = None
             self.eqsys = EquationSystemFacade(self)
-            self.results = ResultsFacade(self, self.result_store)
+            self.result_service = ResultService(self.result_store)
+            self._script_results = None
             self.cancel_event.clear()
             self._sync_symbols()
+
+    @property
+    def results(self):
+        """Construct the mutable compatibility view only for explicit scripting."""
+        if self._script_results is None:
+            from .compatibility import ResultsFacade
+            self._script_results = ResultsFacade(self, self.result_service)
+        return self._script_results
 
     def symbols(self) -> list[dict]:
         return self.namespace_service.symbols(self.namespace)
@@ -167,7 +177,8 @@ class Runtime:
             raise RuntimeError("A solve is running. Stop it before changing the namespace or running a script.")
 
     def update_namespace(self, params: dict) -> dict:
-        with self._state_lock:
+        self._require_idle()
+        with execution_lock, self._state_lock:
             self._require_idle()
             candidate, response = self.namespace_service.update(params.get("code", ""))
             # Namespace updates are atomic: retain the old working one on failure.
@@ -176,7 +187,10 @@ class Runtime:
             return {**response, "symbols": self._sync_symbols()}
 
     def run_script(self, params: dict) -> dict:
-        with self._state_lock:
+        self._require_idle()
+        # Acquire the process execution gate before an instance lock so nested
+        # calls cannot deadlock against another session waiting to capture output.
+        with execution_lock, self._state_lock:
             self._require_idle()
             self.cancel_event.clear()
             if "document" in params and params["document"] is not None:
@@ -186,39 +200,40 @@ class Runtime:
                 self._activate_document(request, self.analyzer.document(request))
             if "results" in params:
                 self.results.import_history(params["results"])
-            self.results.begin_transaction()
             original_text = self.eqsys.text
             original_metadata = {kind: {name: dict(value) for name, value in getattr(self.eqsys, kind).items()} for kind in ("variables", "functions")}
             output = io.StringIO()
             error = None
-            executed = self.namespace_service.script(params.get("code", ""), self.namespace, self.eqsys, self.results)
-            output.write(executed["output"])
-            if "error" in executed:
-                error = "Script stopped; changes made before the error were retained.\n" + executed["error"]
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                metadata_errors = self._repair_script_metadata(original_metadata)
-                if metadata_errors:
-                    error = (error + "\n" if error else "") + " ".join(metadata_errors) + " Other script changes were retained."
-                self._remember_metadata()
-                self._refresh_current_document()
-            try:
-                self.results.finish_transaction()
-                exported_results = self.results.export_history(preview_limit=100 if "results" in params else 0)
-            except Exception as history_error:
-                exported_results = self.results.export_history(preview_limit=100 if "results" in params else 0)
-                error = (error + "\n" if error else "") + f"Result edits were discarded because they could not be exported: {history_error}. Other script changes were retained."
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-                symbols = self._sync_symbols()
-            response = {"output": output.getvalue(), "symbols": symbols,
-                    "variables": self._variable_metadata(),
-                    "parameters": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.parameters.items()},
-                    "functions": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.functions.items()},
-                    "results": exported_results,
-                    **({"error": error} if error else {})}
-            if self.eqsys.text != original_text:
-                response["document"] = {"uri": self.eqsys.uri, "version": self.eqsys.version, "text": self.eqsys.text,
-                                        "syntax": self._current_request.get("syntax", "pies")}
+            with capture_output(output):
+                try:
+                    with self.results.transaction():
+                        executed = self.namespace_service.script(params.get("code", ""), self.namespace, self.eqsys, self.results)
+                        output.write(executed["output"])
+                        if "error" in executed:
+                            error = "Script stopped; changes made before the error were retained.\n" + executed["error"]
+                        repair_errors = self.namespace_service.repair(self.namespace)
+                        repair_errors.extend(self._repair_script_metadata(original_metadata))
+                        if repair_errors:
+                            error = (error + "\n" if error else "") + " ".join(repair_errors) + " Other script changes were retained."
+                        self._remember_metadata()
+                        self._refresh_current_document()
+                        response = self._script_response(original_text)
+                except Exception as history_error:
+                    error = (error + "\n" if error else "") + f"Result edits were discarded because script changes could not be finalized: {history_error}. Other script changes were retained."
+                    response = self._script_response(original_text)
+            response.update(output=output.getvalue(), results=self.results.export_history(preview_limit=100 if "results" in params else 0))
+            if error:
+                response["error"] = error
             return response
+
+    def _script_response(self, original_text):
+        response = {"symbols": self._sync_symbols(), "variables": self._variable_metadata(),
+                    "parameters": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.parameters.items()},
+                    "functions": {name: {"unit": value.get("unit", "")} for name, value in self.eqsys.functions.items()}}
+        if self.eqsys.text != original_text:
+            response["document"] = {"uri": self.eqsys.uri, "version": self.eqsys.version, "text": self.eqsys.text,
+                                    "syntax": self._current_request.get("syntax", "pies")}
+        return response
 
     def preview_sweep(self, request: dict) -> dict:
         """Explicit execution only: evaluate parameter values to count runs.
@@ -226,7 +241,8 @@ class Runtime:
         Hosts must apply the same trust/timeout boundary as Script and Solve.
         Ordinary analysis uses a separate, strictly static preview.
         """
-        with self._state_lock:
+        self._require_idle()
+        with execution_lock, self._state_lock:
             self._require_idle()
             self.cancel_event.clear()
             request = self._with_metadata(request)
@@ -235,7 +251,7 @@ class Runtime:
             if errors:
                 raise ValueError("Fix document errors before previewing: " + "; ".join(errors[:5]))
             output = io.StringIO()
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            with capture_output(output):
                 runs = self._parameter_runs(document)
             return {"count": len(runs), "exact": True, "output": output.getvalue(),
                     "uri": request.get("uri", "untitled:pies"), "version": request.get("version", 0)}
@@ -258,38 +274,27 @@ class Runtime:
         if not reserved:
             self.begin_solve()
         output = io.StringIO()
-        result = {"uri": request.get("uri", "untitled:pies"), "version": request.get("version", 0),
-                  "configuration": request.get("configuration", 0), "projectId": request.get("projectId", self.project_id),
-                  "columns": [], "rows": [], "rowCount": 0, "elapsedMs": 0, "success": False, "message": "", "residualNorm": 0.0}
+        dataset = self.result_service.begin_solve(request)
+        result = dataset.result
         def forward(event):
-            if event["kind"] == "blocks" and "datasetId" not in result:
-                metadata = self.results.create_solve(result)
-                result["datasetId"] = metadata["result"]["datasetId"]
-                event["dataset"] = metadata
-            if "datasetId" in result:
-                event["datasetId"] = result["datasetId"]
+            if event["kind"] == "blocks" and dataset.dataset_id is None:
+                event["dataset"] = dataset.start()
+            if dataset.dataset_id is not None:
+                event["datasetId"] = dataset.dataset_id
             if on_event:
                 on_event(event)
         events = JobEvents(request, forward)
-        def append_row(row):
-            self.results.append_solve(result["datasetId"], row)
-            result["rowCount"] += 1
-            # The dataset is authoritative; replies contain a bounded preview.
-            if len(result["rows"]) < 100:
-                result["rows"].append(row)
         try:
-            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            with capture_output(output):
                 events.emit("progress", phase="preparing", run=0, block=0)
-                self._solve(request, result, events, append_row)
+                self._solve(request, result, events, dataset.append)
         except SolveCancelled:
             result.update(success=False, message="Solve cancelled; namespace and completed grid rows were preserved.")
         except Exception as error:
             result.update(success=False, message=f"{type(error).__name__}: {error}")
         finally:
-            result["elapsedMs"] = events.elapsed_ms
-            result["output"] = output.getvalue()
             try:
-                self.results.record_solve(result)
+                dataset.finish(elapsed_ms=events.elapsed_ms, output=output.getvalue())
             finally:
                 with self._state_lock:
                     self.busy = False

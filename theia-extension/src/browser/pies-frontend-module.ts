@@ -26,25 +26,48 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     bind(PiesStatusBarWidget).toSelf().inSingletonScope();
     rebind(StatusBarImpl).toService(PiesStatusBarWidget);
     rebind(StatusBar).toService(PiesStatusBarWidget);
-    bind(PiesService).toDynamicValue(context => context.container.get(WebSocketConnectionProvider).createProxy<PiesService>(PIES_SERVICE_PATH, { onJobEvent: (event: SolveProgress) => context.container.get(PiesState).acceptJobEvent(event) })).inSingletonScope();
+    bind(PiesService)
+        .toDynamicValue((context) =>
+            context.container
+                .get(WebSocketConnectionProvider)
+                .createProxy<PiesService>(PIES_SERVICE_PATH, {
+                    onJobEvent: (event: SolveProgress) =>
+                        context.container.get(PiesState).jobs.acceptJobEvent(event),
+                }),
+        )
+        .inSingletonScope();
     bind(PiesState).toSelf().inSingletonScope();
     bind(PiesWidget).toSelf();
     bind(PiesModuleHostAdapter).toSelf().inSingletonScope();
     bind(PiesModuleApi).toService(PiesModuleHostAdapter);
     bindContributionProvider(bind, PiesPanelContribution);
     bind(PiesPanelRegistry).toSelf().inSingletonScope();
-    for (const panel of builtinPanels) { registerPiesPanel(bind, panel); }
+    for (const panel of builtinPanels) {
+        registerPiesPanel(bind, panel);
+    }
     bind(PiesContribution).toSelf().inSingletonScope();
-    for (const service of [FrontendApplicationContribution, CommandContribution, MenuContribution, KeybindingContribution]) {
+    for (const service of [
+        FrontendApplicationContribution,
+        CommandContribution,
+        MenuContribution,
+        KeybindingContribution,
+    ]) {
         bind(service).toService(PiesContribution);
     }
     bind(PiesStatusBarContribution).toSelf().inSingletonScope();
-    for (const service of [FrontendApplicationContribution, CommandContribution, MenuContribution]) {
+    for (const service of [
+        FrontendApplicationContribution,
+        CommandContribution,
+        MenuContribution,
+    ]) {
         bind(service).toService(PiesStatusBarContribution);
     }
     bind(PiesProjectContribution).toSelf().inSingletonScope();
-    for (const service of [FrontendApplicationContribution, CommandContribution, MenuContribution]) {
+    for (const service of [
+        FrontendApplicationContribution,
+        CommandContribution,
+        MenuContribution,
+    ]) {
         bind(service).toService(PiesProjectContribution);
     }
-
 });

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from pies_core.compatibility import ResultsFacade
 from pies_core.project import ProjectStore
+from pies_core.results import ResultService
 from pies_core.storage import ResultStore
 
 
@@ -67,7 +68,7 @@ class StorageTests(unittest.TestCase):
             rows = list(csv.DictReader(stream))
         self.assertEqual(exported["rowCount"], 5001)
         self.assertEqual(len(rows), 5001)
-        self.assertEqual(rows[0], {"label": 'comma, quote " and\nnew line', "x": "5000"})
+        self.assertEqual(rows[0], {"label": 'comma, quote " and\nnew line', "x": "5000", "_pies_status": "unverified", "_pies_residual": "", "_pies_message": ""})
         self.assertEqual(rows[-1]["x"], "0")
 
     def test_project_scopes_cannot_read_or_mutate_each_other(self):
@@ -183,7 +184,7 @@ class StorageTests(unittest.TestCase):
         self.dataset(count=3000)
         self.dataset(identifier="second", count=2500)
         runtime = SimpleNamespace(project_id="project-a", eqsys=SimpleNamespace(uri="file:///model.pies", version=0))
-        facade = ResultsFacade(runtime, self.store)
+        facade = ResultsFacade(runtime, ResultService(self.store))
         with patch.object(self.store, "iter_rows", side_effect=AssertionError("Unexpected eager read")):
             facade.begin_transaction()
             facade.rename_entry("first", "Renamed")
@@ -198,7 +199,7 @@ class StorageTests(unittest.TestCase):
 
     def test_normal_script_add_commit_appends_directly_without_materializing(self):
         runtime = SimpleNamespace(project_id="project-a", eqsys=SimpleNamespace(uri="file:///model.pies", version=0))
-        facade = ResultsFacade(runtime, self.store)
+        facade = ResultsFacade(runtime, ResultService(self.store))
         facade.begin_transaction()
         name = facade.create_entry(["x"])
         with patch.object(self.store, "iter_rows", side_effect=AssertionError("Unexpected eager read")):
@@ -213,7 +214,7 @@ class StorageTests(unittest.TestCase):
         self.dataset("first", 3)
         self.dataset("second", 4)
         runtime = SimpleNamespace(project_id="project-a")
-        facade = ResultsFacade(runtime, self.store)
+        facade = ResultsFacade(runtime, ResultService(self.store))
         facade.begin_transaction()
         facade.rename_entry("first", "Temporary")
         facade.rename_entry("second", "first")

@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 from .storage import ResultStore, _json, validate_columns
+from .validation import normalize_settings, validate_document
 
 
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
@@ -31,8 +32,8 @@ def _text(value, field):
 
 
 def validate_manifest(value):
-    if not isinstance(value, dict) or value.get("schemaVersion") != 1:
-        raise ValueError("Unsupported PiES project format; expected schemaVersion 1.")
+    if not isinstance(value, dict) or type(value.get("schemaVersion")) is not int or value["schemaVersion"] not in (1, 2):
+        raise ValueError("Unsupported PiES project format; expected schemaVersion 1 or 2.")
     manifest = copy.deepcopy(value)
     for key in ("projectId", "name", "namespaceCode", "scriptCode"):
         manifest.setdefault(key, "")
@@ -42,45 +43,12 @@ def validate_manifest(value):
         raise ValueError("Project documents must be a list with at most 10,000 worksheets.")
     uris = set()
     for document in documents:
-        if not isinstance(document, dict):
-            raise ValueError("Every worksheet must be a document object.")
-        for key in ("uri", "text"):
-            _text(document.get(key), f"document {key}")
-        if not document["uri"] or document["uri"] in uris:
+        normalized = validate_document(document, default_version=0)
+        if normalized["uri"] in uris:
             raise ValueError("Worksheet URIs must be nonempty and unique.")
+        document.update(normalized)
         uris.add(document["uri"])
-        if document.get("syntax", "pies") not in ("pies", "python"):
-            raise ValueError("A worksheet syntax must be pies or python.")
-        version = document.get("version", 0)
-        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
-            raise ValueError("Worksheet versions must be nonnegative integers.")
-        for kind in ("variables", "parameters", "functions"):
-            objects = document.get(kind, {})
-            if not isinstance(objects, dict):
-                raise ValueError(f"Worksheet {kind} metadata must be an object.")
-            for name, metadata in objects.items():
-                if not isinstance(name, str) or not name or not isinstance(metadata, dict):
-                    raise ValueError("Worksheet metadata needs named objects.")
-                if "unit" in metadata and not isinstance(metadata["unit"], str):
-                    raise ValueError("Object units must be text.")
-                for key in ("initial", "lower", "upper"):
-                    number = metadata.get(key)
-                    if number is not None and (isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number)):
-                        raise ValueError("Object guesses and bounds must be finite numbers or null.")
-    settings = manifest.get("solverSettings", {})
-    if not isinstance(settings, dict):
-        raise ValueError("Solver settings must be an object.")
-    if settings.get("method", "least_squares") not in ("least_squares", "newton"):
-        raise ValueError("Unknown solver method in project.")
-    tolerance = settings.get("tolerance", 1e-8)
-    if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not 1e-14 <= tolerance <= 1:
-        raise ValueError("Solver tolerance must be between 1e-14 and 1.")
-    iterations = settings.get("maxIterations", 1000)
-    if isinstance(iterations, bool) or not isinstance(iterations, int) or not 1 <= iterations <= 100000:
-        raise ValueError("Solver iterations must be between 1 and 100,000.")
-    if "blockSolving" in settings and not isinstance(settings["blockSolving"], bool):
-        raise ValueError("Block solving must be true or false.")
-    manifest["solverSettings"] = {"method": "least_squares", "tolerance": 1e-8, "maxIterations": 1000, "blockSolving": False, **settings}
+    manifest["solverSettings"] = normalize_settings(manifest.get("solverSettings", {}))
     results = manifest.get("results", [])
     if not isinstance(results, list) or len(results) > 10000:
         raise ValueError("Project results must be a list with at most 10,000 datasets.")
@@ -155,6 +123,9 @@ class ProjectStore:
         # UI metadata never supplies the authoritative dataset rows.
         manifest["results"] = [self.results.get(entry["id"]) for entry in manifest.get("results", self.results.list())]
         manifest = validate_manifest(manifest)
+        # Version 2 keeps values and per-attempt outcomes together. Old readers
+        # reject it instead of silently treating record wrappers as numeric rows.
+        manifest["schemaVersion"] = 2
         manifest["datasets"] = [{"id": entry["id"], "file": f"results/{index}.jsonl"} for index, entry in enumerate(manifest["results"])]
         destination = Path(path).expanduser().resolve()
         if not destination.parent.is_dir():
@@ -166,8 +137,8 @@ class ProjectStore:
                 archive.writestr("manifest.json", _json(manifest))
                 for dataset in manifest["datasets"]:
                     with archive.open(dataset["file"], "w", force_zip64=True) as stream:
-                        for row in self.results.iter_rows(dataset["id"]):
-                            stream.write((_json(row) + "\n").encode("utf-8"))
+                        for record in self.results.iter_records(dataset["id"]):
+                            stream.write((_json(record) + "\n").encode("utf-8"))
             with open(temporary, "rb") as stream:
                 os.fsync(stream.fileno())
             os.replace(temporary, destination)
@@ -217,10 +188,10 @@ class ProjectStore:
                 document.setdefault("originalUri", original_uri)
                 document["projectId"] = destination_project
                 document["uri"] = uri_map[original_uri] = f"pies-project:/{destination_project}/{index}/{quote(filename, safe='')}"
-            self.results.project_id = destination_project
             self.results.begin()
             imported, remap = [], {}
             try:
+                self.results.project_id = destination_project
                 for original in reversed(manifest["results"]):
                     entry = copy.deepcopy(original)
                     old_id = entry["id"]
@@ -230,7 +201,7 @@ class ProjectStore:
                     if entry["result"].get("uri") in uri_map:
                         entry["result"]["uri"] = uri_map[entry["result"]["uri"]]
                     expected_count = entry["result"]["rowCount"]
-                    entry["result"].update(rows=[], rowCount=0, datasetId=entry["id"])
+                    entry["result"].update(rows=[], rowOutcomes=[], rowCount=0, datasetId=entry["id"])
                     self.results.create(entry)
                     with archive.open(data_files[old_id], "r") as stream:
                         def rows():
@@ -240,8 +211,14 @@ class ProjectStore:
                                     return
                                 if len(line) > MAX_ROW_BYTES:
                                     raise ValueError("A project result row exceeds the supported size limit.")
-                                yield json.loads(line)
-                        self.results.append(entry["id"], rows())
+                                value = json.loads(line)
+                                if manifest["schemaVersion"] == 2:
+                                    if not isinstance(value, dict) or "values" not in value or "outcome" not in value:
+                                        raise ValueError("A version 2 result record needs values and an outcome.")
+                                    yield value
+                                else:
+                                    yield {"values": value, "outcome": None}
+                        self.results.append_records(entry["id"], rows())
                     stored = self.results.get(entry["id"])
                     if stored["result"]["rowCount"] != expected_count:
                         raise ValueError("A project result row count does not match its data file.")

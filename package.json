@@ -2,29 +2,50 @@
   "name": "pies-workspace",
   "version": "1.0.0",
   "private": true,
-  "workspaces": ["theia-extension", "browser-app", "electron-app"],
-  "engines": { "node": ">=22.12.0", "yarn": "^1.22.0" },
+  "workspaces": [
+    "theia-extension",
+    "browser-app",
+    "electron-app"
+  ],
+  "engines": {
+    "node": ">=22.12.0",
+    "yarn": "^1.22.0"
+  },
   "packageManager": "yarn@1.22.22",
   "scripts": {
     "build": "yarn workspace @pies/theia-extension build && yarn workspace @pies/browser build",
     "start": "node scripts/start.mjs browser",
     "build:desktop": "yarn workspace @pies/theia-extension build && yarn workspace @pies/desktop build",
     "start:desktop": "node scripts/start.mjs electron",
-    "test": "yarn typecheck && yarn test:core && yarn test:state && yarn test:objects && yarn test:results && yarn test:modules && yarn test:project-ui && yarn test:solve-status && yarn test:status-bar && yarn test:service && yarn test:platform-service",
+    "test": "yarn format:check && yarn typecheck && yarn test:core && yarn test:state && yarn test:objects && yarn test:results && yarn test:modules && yarn test:language && yarn test:project-ui && yarn test:solve-status && yarn test:status-bar && yarn test:service && yarn test:platform-service && yarn test:workflow",
+    "format": "prettier --write \"theia-extension/src/**/*.{ts,tsx}\" \"templates/pies-module/src/**/*.{ts,tsx}\"",
+    "format:check": "prettier --check \"theia-extension/src/**/*.{ts,tsx}\" \"templates/pies-module/src/**/*.{ts,tsx}\"",
     "test:core": "node scripts/python.mjs -m unittest discover -s tests -v",
     "test:state": "node scripts/test-state.mjs",
     "test:objects": "node scripts/test-objects.mjs",
     "test:project-ui": "node --test scripts/test-project-ui.mjs",
     "test:modules": "node --test scripts/test-modules.mjs",
+    "test:language": "node --test scripts/test-language.mjs",
     "test:results": "node --test scripts/test-results.mjs",
     "test:solve-status": "node --test scripts/test-solve-status.mjs",
     "test:status-bar": "node --test scripts/test-status-bar.mjs",
     "test:service": "node scripts/smoke-service.mjs",
     "test:platform-service": "node --test scripts/test-platform-service.mjs",
+    "test:workflow": "node --test scripts/test-workflow.mjs",
+    "test:browser": "node --test scripts/test-browser-workflow.mjs",
+    "test:ci": "yarn test && yarn build && yarn test:browser",
     "benchmark": "node scripts/python.mjs scripts/benchmark_analysis.py",
     "setup:python": "node scripts/setup-python.mjs",
     "typecheck": "yarn workspace @pies/theia-extension build"
   },
-  "devDependencies": { "@theia/cli": "1.75.0", "typescript": "~5.9.3", "@types/node": "^22.0.0" },
-  "resolutions": { "@theia/core": "1.75.0" }
+  "devDependencies": {
+    "@theia/cli": "1.75.0",
+    "@types/node": "^22.0.0",
+    "prettier": "3.9.9",
+    "puppeteer": "25.1.0",
+    "typescript": "~5.9.3"
+  },
+  "resolutions": {
+    "@theia/core": "1.75.0"
+  }
 }

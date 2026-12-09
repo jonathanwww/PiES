@@ -4,7 +4,7 @@ Updated **2026-09-23** for the modular-core/project/solve-workflow update. The o
 
 ## Seven independent panels
 
-The original [dock wiring](../view/dock.py) defines Script, Plot and Output on the left, and Objects, Namespace, Graph and Results on the right. All seven are separate native Theia widgets with side buttons and **PiES → Open …** commands. Their components use the public module API and focused subscriptions; registration uses a contribution registry instead of a central rendering switch. Panels dock inside Theia; detached native windows remain deferred.
+The original dock wiring (`view/dock.py` at the reference Qt commit) defined Script, Plot and Output on the left, and Objects, Namespace, Graph and Results on the right. That historical source was deleted from the current tree on 2026-09-23. All seven are separate native Theia widgets with side buttons and **PiES → Open …** commands. Their components use the public module API and focused subscriptions; registration uses a contribution registry instead of a central rendering switch. Panels dock inside Theia; detached native windows remain deferred.
 
 | Panel | Current implementation | Remaining difference |
 | --- | --- | --- |

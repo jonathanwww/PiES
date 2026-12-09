@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import ast
 import copy
+from contextlib import contextmanager
+from itertools import zip_longest
 import json
 import math
-import time
 import uuid
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import MutableMapping
 
 from .analysis import maximum_matching
@@ -276,6 +277,7 @@ class EquationSystemFacade:
     def namespace(self, value):
         if not isinstance(value, dict):
             raise TypeError("EqSys.namespace must be a dictionary.")
+        self._runtime.namespace_service.validate(value)
         self._runtime.namespace = value
 
     @property
@@ -330,9 +332,6 @@ class EquationSystemFacade:
     def set_attr(self, object_name, object_type, attribute_name, value):
         collection = {"Variables": self.variables, "Parameters": self.parameters, "Functions": self.functions}[object_type]
         setattr(collection[object_name], attribute_name, value)
-
-    def _on_change(self):
-        self._runtime._refresh_current_document()
 
     def _syntax(self):
         return self._runtime._current_request.get("syntax", "pies")
@@ -531,8 +530,21 @@ class ResultsEntry:
     def flush(self, name):
         self.validate(name)
         if self._loaded_data is not None:
-            rows = (dict(zip(self.variables, map(_plain, row))) for row in self._matrix(name))
-            self._store.replace_rows(self.dataset_id, self.variables, rows)
+            def rows():
+                return (dict(zip(self.variables, map(_plain, row))) for row in self._matrix(name))
+
+            changed = self.variables != self._envelope["result"]["columns"]
+            if not changed:
+                stored = self._store.iter_rows(self.dataset_id)
+                try:
+                    changed = any(current != previous for current, previous in zip_longest(rows(), stored, fillvalue=object()))
+                finally:
+                    stored.close()
+            # Reading .data alone must preserve solver validity and selection
+            # revisions. Compare against bounded repository pages, not another
+            # full copy of the materialized matrix.
+            if changed:
+                self._store.replace_rows(self.dataset_id, self.variables, rows())
         if self.information != self._envelope["result"] or self.variables != self._envelope["result"]["columns"]:
             self._store.finalize(self.dataset_id, {**self.information, "columns": list(self.variables)})
         if name != self._envelope["name"]:
@@ -561,13 +573,20 @@ class ResultsFacade:
     load a dataset; merely running a script never copies the result history.
     """
 
-    def __init__(self, runtime, store=None):
-        from .storage import ResultStore
+    def __init__(self, runtime, results):
         self._runtime = runtime
-        self.store = store if store is not None else ResultStore(project_id=getattr(runtime, "project_id", "default"))
-        self.base_name = "Entry"
+        self._results = results
+        self.store = results.store
         self.entries = OrderedDict()
         self._reload()
+
+    @property
+    def base_name(self):
+        return self._results.base_name
+
+    @base_name.setter
+    def base_name(self, value):
+        self._results.base_name = value
 
     def _reload(self):
         self.entries = OrderedDict((envelope["name"], ResultsEntry(envelope, self.store)) for envelope in self.store.list())
@@ -580,8 +599,17 @@ class ResultsFacade:
         self._reload()
         self.store.begin()
 
-    def finish_transaction(self):
+    @contextmanager
+    def transaction(self):
+        """Own result edits across script execution and all state postprocessing."""
+        self.begin_transaction()
+        with self._complete_transaction():
+            yield self
+
+    @contextmanager
+    def _complete_transaction(self):
         try:
+            yield
             identifiers = [entry.dataset_id for entry in self.entries.values()]
             if len(set(identifiers)) != len(identifiers):
                 raise ValueError("Result entries must have unique IDs; use Results.create_entry() to create an independent copy.")
@@ -599,47 +627,23 @@ class ResultsFacade:
                     self.store.rename(entry.dataset_id, f"__pies_rename_{uuid.uuid4()}")
             for name, entry in self.entries.items():
                 entry.flush(name)
+            # Prepare fresh handles before committing: response/cache preparation
+            # failures must not turn a reported rollback into committed edits.
+            self._reload()
             self.store.commit()
-        except Exception:
+        except BaseException:
             self.store.rollback()
             self._reload()
             raise
-        self._reload()  # Drop materialized matrices at the end of the script.
+
+    def finish_transaction(self):
+        # Preserve the original explicit begin/finish adapter for callers.
+        with self._complete_transaction():
+            pass
         return self.export_history()
 
     def export_history(self, preview_limit=0):
         return self.store.list(preview_limit=preview_limit)
-
-    def _name(self):
-        number = 1
-        names = set(self.entries) | self.store.names()
-        while f"{self.base_name} {number}" in names:
-            number += 1
-        return f"{self.base_name} {number}"
-
-    def create_solve(self, result):
-        name = self._name()
-        envelope = {"id": str(uuid.uuid4()), "name": name, "created": int(time.time() * 1000),
-                    "projectId": self.store.project_id, "configuration": result.get("configuration", 0), "result": result}
-        metadata = self.store.create(envelope)
-        self.entries[name] = ResultsEntry(metadata, self.store)
-        self.entries.move_to_end(name, last=False)
-        return metadata
-
-    def append_solve(self, dataset_id, row):
-        return self.store.append(dataset_id, [row])
-
-    def record_solve(self, result):
-        if result.get("datasetId"):
-            metadata = self.store.finalize(result["datasetId"], result)
-            name = metadata["name"]
-            self.entries[name] = ResultsEntry(metadata, self.store)
-            self.entries.move_to_end(name, last=False)
-        else:
-            metadata = self.create_solve(result)
-            name = metadata["name"]
-        result.update(datasetId=metadata["id"], rowCount=metadata["result"]["rowCount"])
-        return name
 
     @property
     def columns(self):
@@ -660,7 +664,11 @@ class ResultsFacade:
         result = {"uri": self._runtime.eqsys.uri, "version": self._runtime.eqsys.version,
                   "columns": variables, "rows": [], "success": True,
                   "message": "Created by script", "residualNorm": 0.0, "elapsedMs": 0.0}
-        return self.create_solve(result)["name"]
+        metadata = self._results.create(result, reserved_names=self.entries)
+        name = metadata["name"]
+        self.entries[name] = ResultsEntry(metadata, self.store)
+        self.entries.move_to_end(name, last=False)
+        return name
 
     def rename_entry(self, old_name, new_name):
         _validate_name(new_name)

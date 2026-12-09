@@ -1,24 +1,18 @@
 #!/usr/bin/env node
 /** Build with `yarn typecheck`, then run `node scripts/test-objects.mjs`. */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import vm from 'node:vm';
+import { createCompiledModuleLoader } from './test-support/compiled-module-loader.mjs';
 const require = createRequire(import.meta.url);
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const compiled = readFileSync(new URL('../theia-extension/lib/browser/pies-objects.js', import.meta.url), 'utf8');
-const exports = {};
-vm.runInNewContext(compiled, {
-    exports,
-    require(name) {
-        if (name === '@theia/core/shared/react') { return React; }
-        if (name.endsWith('/pies-objects.css')) { return {}; }
-        if (name === './module-sdk/react') { return require('../theia-extension/lib/browser/module-sdk/react.js'); }
-        throw Error(`Unexpected ObjectsPanel dependency: ${name}`);
-    }
+const load = createCompiledModuleLoader({
+    root: new URL('../theia-extension/lib/', import.meta.url),
+    mocks: { '@theia/core/shared/react': React },
+    ignoreStyles: true
 });
+const exports = load(new URL('../theia-extension/lib/browser/pies-objects.js', import.meta.url));
 const { createMockPiesApi } = require('../theia-extension/lib/browser/module-sdk/mock.js');
 const { ObjectsPanel, filterAndSortObjects, selectFilteredObjects, parseObjectPatch, validateVariablePatch } = exports;
 const plain = value => JSON.parse(JSON.stringify(value));

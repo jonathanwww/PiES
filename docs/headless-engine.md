@@ -1,6 +1,6 @@
 # Standalone PiES engine (API v1)
 
-The `pies-core` Python package has no Qt or Theia dependency. Install the repository with `python -m pip install .`, or install optional property functions with `python -m pip install '.[thermodynamics]'`. The preserved original Qt application has its own legacy dependencies; it is not imported by the core package.
+The `pies-core` Python package has no Qt or Theia dependency. Install the repository with `python -m pip install .`, or install optional property functions with `python -m pip install '.[thermodynamics]'`. The original Qt application and its dependencies have been removed; the supported `EqSys`/`Results` scripting adapters remain part of the core package.
 
 ```python
 from pies_core import Engine
@@ -18,11 +18,39 @@ The command line supports `pies-core analyze model.pies` and `pies-core solve mo
 
 ## Service boundaries
 
-`engine.py` is the public project-session API. `analysis.py` parses and analyzes snapshots without executing them; `grid.py` owns parameter evaluation and safe sweep-size previews; `solving.py` owns numerical methods and dependency blocks; `namespace.py` owns explicit Python execution; `jobs.py` owns progress envelopes; `storage.py` owns persistent datasets. `runtime.py` coordinates these services and the legacy script adapters. No service depends on Theia or a panel.
+`engine.py` is the public project-session API. `validation.py` owns shared input contracts; `analysis.py` parses and analyzes snapshots without executing them; `grid.py` owns parameter evaluation and safe sweep-size previews; `solving.py` owns numerical methods and dependency blocks; `namespace.py` owns explicit Python execution; `jobs.py` owns progress envelopes; `results.py` owns solve-dataset creation, previews and finalization; `storage.py` owns persistent datasets. `runtime.py` coordinates these services and the script adapters. Normal solves do not construct or call `ResultsFacade`; scripts lazily obtain that compatibility view. No service depends on Theia or a panel.
+
+Engine, worker and project import share metadata and solver validation. Defaults
+are `method="least_squares"`, `tolerance=1e-8`, `maxIterations=200`, and
+`blockSolving=False`; explicit saved values remain unchanged. Invalid settings
+raise before a calculation creates a result. Guesses and bounds must be finite
+numbers or null; booleans are rejected. Contradictory bounds remain analysis
+diagnostics so an incomplete worksheet can still be inspected. Engine accepts
+plain text or missing URI/version (`untitled:pies`, `0`); worker snapshots require
+both fields, and archive documents require URI but may omit version (`0`).
 
 Engine methods accept plain snapshot dictionaries. Responses are copies; a caller cannot change engine state by mutating an analysis response. A session is intended for one project. With no supplied store, the default project is `default`. When `result_store` is supplied and `project_id` is omitted, the engine derives its project identity from that store. An explicit mismatching `project_id` raises `ValueError` without changing the store; the engine does not silently switch a shared store to another project. The caller retains ownership of a supplied store. Calculations use snapshot URI/version and optional jobId; on_event reports progress, block status, and each completed row. Call `cancel()` from another thread for cooperative cancellation. Uninterruptible native/Python calls require process termination by the host; the Theia worker provides that boundary.
 
 Solve replies contain at most 100 preview rows. `rowCount` reports the full size, and `datasetId` identifies the authoritative data. Fetch further pages explicitly. `result_page(..., sort={"column": "x", "direction": "ascending"})` sorts in storage. The public API also provides `rename_result`, `delete_result`, `set_result_columns` and streamed `export_result_csv`. `save_project(path, manifest)` saves a portable archive; `load_project(path)` returns restored source/settings/result metadata in a new isolated session, without executing its Python sources. Script execution has lazy access to stored datasets, rather than receiving a copy of all result history.
+
+Progress callbacks receive detached payloads, including nested rows and block
+metadata. Mutating a callback payload cannot change a returned or stored result.
+Replies/pages include parallel `rowOutcomes` and a `contentRevision`; see
+[result validity and archive compatibility](project-format.md).
+
+Python execution and output capture across Engine instances in the same process
+are serialized. Use separate processes for concurrent calculations. Cancellation
+remains callable from another thread. Python output capture does not isolate
+unrelated application threads that print during an execution; hosts needing full
+stream isolation should also use separate processes.
+
+The Node host owns operation scheduling and worker generations. Read requests
+wait behind scripts before their deadlines start, while pages remain readable
+during threaded solves. CSV export requires an idle execution session. An
+analysis-only worker has no executable namespace or result store; its symbol
+snapshot is replayed when that worker restarts. Disposing a host is terminal;
+resetting an execution worker invalidates the applied namespace and allows a new
+execution session.
 
 ## Compatibility decisions
 

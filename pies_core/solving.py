@@ -8,22 +8,7 @@ import math
 from collections import deque
 from .analysis import maximum_matching
 from .jobs import SolveCancelled
-
-
-def validate_settings(request):
-    method = request.get("method", "least_squares")
-    if method not in ("least_squares", "newton"):
-        raise ValueError("Unknown solver method.")
-    tolerance = request.get("tolerance", 1e-8)
-    iterations = request.get("maxIterations", 500)
-    block_solving = request.get("blockSolving", False)
-    if isinstance(tolerance, bool) or not isinstance(tolerance, (float, int)) or not math.isfinite(tolerance) or not 1e-14 <= tolerance <= 1:
-        raise ValueError("Tolerance must be between 1e-14 and 1.")
-    if isinstance(iterations, bool) or not isinstance(iterations, int) or not 1 <= iterations <= 100000:
-        raise ValueError("maxIterations must be an integer between 1 and 100000.")
-    if not isinstance(block_solving, bool):
-        raise ValueError("blockSolving must be a boolean.")
-    return method, tolerance, iterations, block_solving
+from .validation import validate_settings
 
 
 def dependency_blocks(document):
@@ -182,7 +167,10 @@ class SolverService:
             row = {name: parameter_values[name].item() if isinstance(parameter_values[name], np.generic) else parameter_values[name] for name in scalar_parameters}
             row.update({name: float(value) for name, value in zip(unknowns, solution)})
             result["residualNorm"] = maximum_residual
-            append_row(row)
+            outcome = {"status": "valid" if run_success else "failed", "residualNorm": norm}
+            if not run_success:
+                outcome["message"] = f"Residual {norm:.3g} (required <= {tolerance:.3g}). {numerical_message}"
+            append_row(row, outcome)
             events.emit("row", row=row, rowIndex=run_number - 1, columns=result["columns"], run=run_number,
                         totalRuns=len(runs), success=run_success, residualNorm=norm, datasetId=result.get("datasetId"))
             if not run_success:
@@ -211,12 +199,13 @@ class SolverService:
                     if isinstance(value, complex) or np.ndim(value) != 0:
                         raise ValueError("Each equation must evaluate to a real scalar.")
                     value = float(value)
+                    # Check before clamping: max(0.0, NaN) would hide an invalid equation.
+                    if not math.isfinite(value):
+                        raise ValueError("Non-finite residual.")
                     if parsed.operator == "<=":
                         value = max(0.0, value)
                     elif parsed.operator == ">=":
                         value = max(0.0, -value)
-                    if not math.isfinite(value):
-                        raise ValueError("Non-finite residual.")
                     values.append(value)
                 except SolveCancelled:
                     raise

@@ -87,3 +87,19 @@ test('a live dataset shows run progress and finite elapsed time before finalizat
     assert.match(html, /1.25 s/);
     assert.doesNotMatch(html, /NaN|Review result|Saved result:/);
 });
+
+test('results label attempt validity and plots omit failed attempts', () => {
+    const result = { datasetId: 'attempts', uri: 'file:///attempts.pies', version: 1, columns: ['x'], rows: [{ x: 1 }, { x: 999 }, { x: 3 }], rowOutcomes: [{ status: 'valid', residualNorm: 0 }, { status: 'failed', residualNorm: 1, message: 'No convergence' }, { status: 'unverified' }], rowCount: 3, success: false, message: 'Mixed attempts', residualNorm: 1, elapsedMs: 2 };
+    const entry = { id: 'attempts', name: 'Attempts', created: 0, configuration: 0, result };
+    const { api } = createMockPiesApi({ results: { entries: [entry], current: entry, stale: false } });
+    const html = renderToStaticMarkup(React.createElement(ResultsPanel, { api }));
+    assert.match(html, />Valid</);
+    assert.match(html, />Failed</);
+    assert.match(html, />Unverified</);
+    assert.match(html, /No convergence/);
+    const { PlotPanel } = require('../theia-extension/lib/browser/panels/plot-panel.js');
+    const plot = renderToStaticMarkup(React.createElement(PlotPanel, { api }));
+    assert.equal((plot.match(/<circle\b/g) || []).length, 2);
+    assert.doesNotMatch(plot, /999/);
+    assert.match(plot, /Failed solver attempts are omitted/);
+});

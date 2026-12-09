@@ -93,4 +93,4 @@ Groups 5 and 6 of the accumulated plan were deliberately deferred: extra panel f
 
 ## Operational scope
 
-The development launchers run locally and preserve the legacy Qt source. Electron development builds and browser builds are separate targets. Installer packaging, signing, auto-updates, public hosting, authentication, and migration of arbitrary Qt scripting internals are separate distribution work.
+The development launchers run the current Theia application locally. The former Qt application, its dependencies and launch instructions were removed on 2026-09-23; historical comparisons above describe the earlier source baseline. The supported Qt-free `EqSys`/`Results` scripting adapters remain in `pies_core`. Electron development builds and browser builds are separate targets. Installer packaging, signing, auto-updates, public hosting and authentication are separate distribution work. Arbitrary Qt scripting internals remain unsupported.

@@ -25,57 +25,134 @@ export function registerPiesLanguages(): DisposableCollection {
     for (const [id, extension, alias] of [
         ['pies', '.pies', 'PiES equations'],
         ['pies-python', '.pies-python', 'PiES (legacy Python syntax)'],
-        ['python', '.py', 'Python']
+        ['python', '.py', 'Python'],
     ]) {
-        if (id === 'python' && monaco.languages.getLanguages().some(language => language.id === 'python')) {
+        if (
+            id === 'python' &&
+            monaco.languages.getLanguages().some((language) => language.id === 'python')
+        ) {
             continue;
         }
         monaco.languages.register({ id, extensions: [extension], aliases: [alias] });
-        disposables.push(monaco.languages.setLanguageConfiguration(id, {
-            comments: { lineComment: '#' },
-            brackets: [['(', ')'], ['[', ']'], ['{', '}']],
-            autoClosingPairs: [
-                { open: '(', close: ')' }, { open: '[', close: ']' }, { open: '{', close: '}' },
-                { open: '"', close: '"', notIn: ['string', 'comment'] },
-                { open: "'", close: "'", notIn: ['string', 'comment'] }
-            ],
-            surroundingPairs: [
-                { open: '(', close: ')' }, { open: '[', close: ']' }, { open: '{', close: '}' },
-                { open: '"', close: '"' }, { open: "'", close: "'" }
-            ],
-            wordPattern: /[a-zA-Z_\u00A0-\uFFFF][\w\u00A0-\uFFFF]*/,
-            indentationRules: {
-                increaseIndentPattern: /^.*[\[({:]\s*(?:#.*)?$/,
-                decreaseIndentPattern: /^\s*[\])}]/
-            }
-        }));
-        disposables.push(monaco.languages.setMonarchTokensProvider(id, {
-            defaultToken: '',
-            tokenPostfix: '.pies',
-            keywords: ['and', 'as', 'assert', 'async', 'await', 'break', 'case', 'class', 'continue', 'def', 'del', 'elif',
-                'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'match',
-                'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield', 'True', 'False', 'None'],
-            tokenizer: {
-                root: [
-                    [/#.*$/, 'comment'],
-                    [/\s+/, 'white'],
-                    [/"""/, 'string', '@tripleDouble'],
-                    [/'''/, 'string', '@tripleSingle'],
-                    [/"/, 'string', '@doubleString'],
-                    [/'/, 'string', '@singleString'],
-                    [/\b(?:0[xX][\da-fA-F]+|0[bB][01]+|0[oO][0-7]+)\b/, 'number.hex'],
-                    [/(?:\d[\d_]*(?:\.[\d_]*)?|\.[\d_]+)(?:[eE][+-]?[\d_]+)?[jJ]?/, 'number'],
-                    [/[a-zA-Z_\u00A0-\uFFFF][\w\u00A0-\uFFFF]*/, { cases: { '@keywords': 'keyword', '@default': 'identifier' } }],
-                    [/:=|==|!=|<=|>=|\*\*|\/\/|[=+\-*\/%<>~&|^]/, 'operator'],
-                    [/[(){}\[\]]/, '@brackets'],
-                    [/[,:;.]/, 'delimiter']
+        disposables.push(
+            monaco.languages.setLanguageConfiguration(id, {
+                comments: { lineComment: '#' },
+                brackets: [
+                    ['(', ')'],
+                    ['[', ']'],
+                    ['{', '}'],
                 ],
-                doubleString: [[/[^\\"]+$/, 'string.invalid', '@pop'], [/[^\\"]+/, 'string'], [/\\./, 'string.escape'], [/"/, 'string', '@pop'], [/$/, 'string.invalid', '@pop']],
-                singleString: [[/[^\\']+$/, 'string.invalid', '@pop'], [/[^\\']+/, 'string'], [/\\./, 'string.escape'], [/'/, 'string', '@pop'], [/$/, 'string.invalid', '@pop']],
-                tripleDouble: [[/"""/, 'string', '@pop'], [/[^\\"]+/, 'string'], [/\\./, 'string.escape'], [/"/, 'string']],
-                tripleSingle: [[/'''/, 'string', '@pop'], [/[^\\']+/, 'string'], [/\\./, 'string.escape'], [/'/, 'string']]
-            }
-        }));
+                autoClosingPairs: [
+                    { open: '(', close: ')' },
+                    { open: '[', close: ']' },
+                    { open: '{', close: '}' },
+                    { open: '"', close: '"', notIn: ['string', 'comment'] },
+                    { open: "'", close: "'", notIn: ['string', 'comment'] },
+                ],
+                surroundingPairs: [
+                    { open: '(', close: ')' },
+                    { open: '[', close: ']' },
+                    { open: '{', close: '}' },
+                    { open: '"', close: '"' },
+                    { open: "'", close: "'" },
+                ],
+                wordPattern: /[a-zA-Z_\u00A0-\uFFFF][\w\u00A0-\uFFFF]*/,
+                indentationRules: {
+                    increaseIndentPattern: /^.*[\[({:]\s*(?:#.*)?$/,
+                    decreaseIndentPattern: /^\s*[\])}]/,
+                },
+            }),
+        );
+        disposables.push(
+            monaco.languages.setMonarchTokensProvider(id, {
+                defaultToken: '',
+                tokenPostfix: '.pies',
+                keywords: [
+                    'and',
+                    'as',
+                    'assert',
+                    'async',
+                    'await',
+                    'break',
+                    'case',
+                    'class',
+                    'continue',
+                    'def',
+                    'del',
+                    'elif',
+                    'else',
+                    'except',
+                    'finally',
+                    'for',
+                    'from',
+                    'global',
+                    'if',
+                    'import',
+                    'in',
+                    'is',
+                    'lambda',
+                    'match',
+                    'nonlocal',
+                    'not',
+                    'or',
+                    'pass',
+                    'raise',
+                    'return',
+                    'try',
+                    'while',
+                    'with',
+                    'yield',
+                    'True',
+                    'False',
+                    'None',
+                ],
+                tokenizer: {
+                    root: [
+                        [/#.*$/, 'comment'],
+                        [/\s+/, 'white'],
+                        [/"""/, 'string', '@tripleDouble'],
+                        [/'''/, 'string', '@tripleSingle'],
+                        [/"/, 'string', '@doubleString'],
+                        [/'/, 'string', '@singleString'],
+                        [/\b(?:0[xX][\da-fA-F]+|0[bB][01]+|0[oO][0-7]+)\b/, 'number.hex'],
+                        [/(?:\d[\d_]*(?:\.[\d_]*)?|\.[\d_]+)(?:[eE][+-]?[\d_]+)?[jJ]?/, 'number'],
+                        [
+                            /[a-zA-Z_\u00A0-\uFFFF][\w\u00A0-\uFFFF]*/,
+                            { cases: { '@keywords': 'keyword', '@default': 'identifier' } },
+                        ],
+                        [/:=|==|!=|<=|>=|\*\*|\/\/|[=+\-*\/%<>~&|^]/, 'operator'],
+                        [/[(){}\[\]]/, '@brackets'],
+                        [/[,:;.]/, 'delimiter'],
+                    ],
+                    doubleString: [
+                        [/[^\\"]+$/, 'string.invalid', '@pop'],
+                        [/[^\\"]+/, 'string'],
+                        [/\\./, 'string.escape'],
+                        [/"/, 'string', '@pop'],
+                        [/$/, 'string.invalid', '@pop'],
+                    ],
+                    singleString: [
+                        [/[^\\']+$/, 'string.invalid', '@pop'],
+                        [/[^\\']+/, 'string'],
+                        [/\\./, 'string.escape'],
+                        [/'/, 'string', '@pop'],
+                        [/$/, 'string.invalid', '@pop'],
+                    ],
+                    tripleDouble: [
+                        [/"""/, 'string', '@pop'],
+                        [/[^\\"]+/, 'string'],
+                        [/\\./, 'string.escape'],
+                        [/"/, 'string'],
+                    ],
+                    tripleSingle: [
+                        [/'''/, 'string', '@pop'],
+                        [/[^\\']+/, 'string'],
+                        [/\\./, 'string.escape'],
+                        [/'/, 'string'],
+                    ],
+                },
+            }),
+        );
     }
     return disposables;
 }

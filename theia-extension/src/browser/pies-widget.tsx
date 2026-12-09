@@ -11,12 +11,26 @@ import { usePiesSnapshot } from './module-sdk/react';
 
 function ModuleError({ api }: { api: PiesModuleApi }): React.ReactElement | null {
     const { error } = usePiesSnapshot(api.jobs);
-    return error ? <div className="pies-message error" role="alert">{error}</div> : null;
+    return error ? (
+        <div className="pies-message error" role="alert">
+            {error}
+        </div>
+    ) : null;
 }
 
 function ModuleHeading({ api, label }: { api: PiesModuleApi; label: string }): React.ReactElement {
     const document = usePiesSnapshot(api.documents);
-    return <header className="pies-panel-heading"><span className="pies-logo" aria-hidden="true">π</span><div><h2>{label}</h2><span title={document.active?.uri}>{document.name}</span></div></header>;
+    return (
+        <header className="pies-panel-heading">
+            <span className="pies-logo" aria-hidden="true">
+                π
+            </span>
+            <div>
+                <h2>{label}</h2>
+                <span title={document.active?.uri}>{document.name}</span>
+            </div>
+        </header>
+    );
 }
 
 /** Generic native dock: each registered module supplies its own content. */
@@ -45,15 +59,31 @@ export class PiesWidget extends ReactWidget {
         return this;
     }
 
-    protected override onActivateRequest(message: Message): void { super.onActivateRequest(message); this.node.focus({ preventScroll: true }); }
+    protected override onActivateRequest(message: Message): void {
+        super.onActivateRequest(message);
+        this.node.focus({ preventScroll: true });
+    }
 
     protected render(): React.ReactNode {
         const panel = this.panel;
-        if (!panel) { return null; }
-        return <div className="pies-workbench pies-panel" data-pies-panel={panel.kind}>
-            <ModuleHeading api={this.api} label={panel.label} />
-            <ModuleError api={this.api} />
-            <main className="pies-content">{panel.render({ api: this.api, resources: this.resources, models: this.models, command: id => { void this.commands.executeCommand(id); } })}</main>
-        </div>;
+        if (!panel) {
+            return null;
+        }
+        return (
+            <div className="pies-workbench pies-panel" data-pies-panel={panel.kind}>
+                <ModuleHeading api={this.api} label={panel.label} />
+                <ModuleError api={this.api} />
+                <main className="pies-content">
+                    {panel.render({
+                        api: this.api,
+                        resources: this.resources,
+                        models: this.models,
+                        command: (id) => {
+                            void this.commands.executeCommand(id);
+                        },
+                    })}
+                </main>
+            </div>
+        );
     }
 }

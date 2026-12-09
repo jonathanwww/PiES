@@ -4,11 +4,14 @@ Only plain request/response dictionaries cross this boundary. Service classes an
 legacy scripting facades remain implementation details. An Engine is one project
 session; use separate instances for independent projects. Calls are synchronous;
 job events and cancel() support a caller-managed worker thread/process.
+Python execution is serialized across threads in one process to protect captured
+stdout/stderr. Use separate processes for concurrent independent calculations.
 """
 from __future__ import annotations
 from copy import deepcopy
 from .runtime import Runtime
 from .project import ProjectStore
+from .validation import validate_document, validate_solve_request
 
 API_VERSION = 1
 
@@ -28,10 +31,11 @@ class Engine:
         """Solve a snapshot; replies contain at most 100 preview rows.
 
         Use list_results()/result_page() to retrieve any persisted dataset.
-        on_event receives progress, dependency-block status and completed rows.
+        on_event receives detached progress, block-status and row snapshots.
         """
-        request = self._document({**self._document(document), **settings})
-        return deepcopy(self._runtime.solve(request, on_event=on_event))
+        request = validate_solve_request(self._document({**self._document(document), **settings}))
+        listener = (lambda event: on_event(deepcopy(event))) if on_event is not None else None
+        return deepcopy(self._runtime.solve(request, on_event=listener))
 
     def update_namespace(self, code):
         return deepcopy(self._runtime.update_namespace({"code": code}))
@@ -50,10 +54,10 @@ class Engine:
         return self._runtime.cancel()
 
     def list_results(self):
-        return self._runtime.results.export_history(preview_limit=0)
+        return self._runtime.result_store.list(preview_limit=0)
 
     def result_page(self, dataset_id, *, offset=0, limit=100, columns=None, sort=None):
-        return self._runtime.results.store.page(dataset_id, offset=offset, limit=limit, columns=columns, sort=sort)
+        return self._runtime.result_store.page(dataset_id, offset=offset, limit=limit, columns=columns, sort=sort)
 
     def rename_result(self, dataset_id, name):
         with self._runtime._state_lock:
@@ -85,7 +89,7 @@ class Engine:
 
     def close(self):
         if self._owns_store:
-            self._runtime.results.store.close()
+            self._runtime.result_store.close()
 
     def __enter__(self):
         return self
@@ -95,13 +99,7 @@ class Engine:
 
     def _document(self, document):
         request = {"text": document} if isinstance(document, str) else deepcopy(document)
-        if not isinstance(request, dict) or not isinstance(request.get("text"), str):
-            raise ValueError("A document must be worksheet text or a snapshot dictionary with text.")
-        if not isinstance(request.get("uri", "untitled:pies"), str):
-            raise ValueError("Document URI must be a string.")
-        version = request.get("version", 0)
-        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
-            raise ValueError("Document version must be a non-negative integer.")
+        request = validate_document(request, default_uri="untitled:pies", default_version=0)
         if request.get("projectId", self._runtime.project_id) != self._runtime.project_id:
             raise ValueError("Document belongs to a different project session.")
         return request

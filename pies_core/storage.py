@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+from itertools import tee
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -41,6 +42,25 @@ def plain_cell(value):
 def validate_columns(columns):
     if not isinstance(columns, list) or any(not isinstance(name, str) or not name.strip() for name in columns) or len(set(columns)) != len(columns):
         raise ValueError("Result variables must have unique, nonempty string names.")
+
+
+def row_outcome(value=None):
+    """Unverified is explicit: imported/script values are not numerical proofs."""
+    if value is None:
+        return {"status": "unverified"}
+    if not isinstance(value, dict) or value.get("status") not in ("valid", "failed", "unverified"):
+        raise ValueError("A row outcome needs a valid, failed, or unverified status.")
+    result = {"status": value["status"]}
+    if "residualNorm" in value:
+        residual = value["residualNorm"]
+        if isinstance(residual, bool) or not isinstance(residual, (int, float)) or not math.isfinite(residual) or residual < 0:
+            raise ValueError("Row residuals must be finite nonnegative numbers.")
+        result["residualNorm"] = residual
+    if "message" in value:
+        if not isinstance(value["message"], str):
+            raise ValueError("A row diagnostic must be text.")
+        result["message"] = value["message"]
+    return result
 
 
 def _json(value):
@@ -77,6 +97,13 @@ class ResultStore:
                 row_index INTEGER NOT NULL, payload TEXT NOT NULL,
                 PRIMARY KEY(project_id, dataset_id, row_index),
                 FOREIGN KEY(project_id, dataset_id) REFERENCES datasets_v2(project_id, id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS result_outcomes_v1 (
+                project_id TEXT NOT NULL, dataset_id TEXT NOT NULL,
+                row_index INTEGER NOT NULL, outcome TEXT NOT NULL,
+                PRIMARY KEY(project_id, dataset_id, row_index),
+                FOREIGN KEY(project_id, dataset_id, row_index)
+                    REFERENCES result_rows_v2(project_id, dataset_id, row_index) ON DELETE CASCADE
             );
         """)
         # Migrate the first development schema once. IDs are now scoped by
@@ -138,14 +165,16 @@ class ResultStore:
         envelope = json.loads(record[0])
         if envelope.get("projectId", "default") != self.project_id:
             raise KeyError(f"No result dataset '{dataset_id}' in this project.")
-        envelope["result"].update(datasetId=dataset_id, rowCount=record[1], rows=[])
+        envelope["result"].update(datasetId=dataset_id, rowCount=record[1], rows=[], rowOutcomes=[])
+        envelope["result"].setdefault("contentRevision", 0)
         return envelope
 
     def get(self, dataset_id, *, preview_limit=0):
         with self._lock:
             envelope = self._record(dataset_id)
             if preview_limit:
-                envelope["result"]["rows"] = self.page(dataset_id, limit=preview_limit)["rows"]
+                page = self.page(dataset_id, limit=preview_limit)
+                envelope["result"].update(rows=page["rows"], rowOutcomes=page["rowOutcomes"])
             return envelope
 
     def list(self, *, project_id=None, preview_limit=0):
@@ -185,9 +214,10 @@ class ResultStore:
         result = envelope.setdefault("result", {})
         validate_columns(result.setdefault("columns", []))
         rows = result.pop("rows", [])
+        outcomes = result.pop("rowOutcomes", None)
         if not isinstance(rows, list):
             raise ValueError("Result rows must be a list.")
-        result.update(datasetId=identifier, rowCount=0, rows=[])
+        result.update(datasetId=identifier, rowCount=0, rows=[], contentRevision=0)
         encoded = _json(envelope)
         with self._lock:
             self._connection.execute("SAVEPOINT create_dataset")
@@ -196,7 +226,7 @@ class ResultStore:
                     raise ValueError(f"Entry '{name}' already exists.")
                 ordinal = self._connection.execute("SELECT COALESCE(MAX(ordinal),0)+1 FROM datasets_v2").fetchone()[0]
                 self._connection.execute("INSERT INTO datasets_v2(project_id,id,envelope,ordinal) VALUES(?,?,?,?)", (self.project_id, identifier, encoded, ordinal))
-                self.append(identifier, rows)
+                self.append(identifier, rows, outcomes=outcomes)
                 self._connection.execute("RELEASE SAVEPOINT create_dataset")
             except Exception:
                 self._connection.execute("ROLLBACK TO SAVEPOINT create_dataset")
@@ -204,7 +234,10 @@ class ResultStore:
                 raise
             return self._record(identifier)
 
-    def append(self, dataset_id, rows: Iterable[dict]):
+    def append(self, dataset_id, rows: Iterable[dict], *, outcomes=None):
+        """Append values and their provenance atomically, with matching cardinality."""
+        outcome_iterator = iter(outcomes) if outcomes is not None else None
+        missing = object()
         with self._lock:
             envelope = self._record(dataset_id)
             columns = envelope["result"]["columns"]
@@ -217,6 +250,13 @@ class ResultStore:
                         raise ValueError("A result row must be a mapping of column names to values.")
                     clean = {name: plain_cell(row.get(name, "")) for name in columns}
                     self._connection.execute("INSERT INTO result_rows_v2 VALUES(?,?,?,?)", (self.project_id, dataset_id, start + count - 1, _json(clean)))
+                    outcome = next(outcome_iterator, missing) if outcome_iterator is not None else None
+                    if outcome is missing:
+                        raise ValueError("Result rows and outcomes must have the same length.")
+                    if outcome is not None:
+                        self._connection.execute("INSERT INTO result_outcomes_v1 VALUES(?,?,?,?)", (self.project_id, dataset_id, start + count - 1, _json(row_outcome(outcome))))
+                if outcome_iterator is not None and next(outcome_iterator, missing) is not missing:
+                    raise ValueError("Result rows and outcomes must have the same length.")
                 self._connection.execute("UPDATE datasets_v2 SET row_count=? WHERE project_id=? AND id=?", (start + count, self.project_id, dataset_id))
                 self._connection.execute("RELEASE SAVEPOINT append_rows")
             except Exception:
@@ -225,7 +265,13 @@ class ResultStore:
                 raise
             return self._record(dataset_id)
 
-    def replace_rows(self, dataset_id, columns, rows: Iterable[dict]):
+    def append_records(self, dataset_id, records):
+        # append consumes a value and outcome together, keeping tee's buffer bounded.
+        values, outcomes = tee(records)
+        return self.append(dataset_id, (item["values"] for item in values),
+                           outcomes=(item["outcome"] for item in outcomes))
+
+    def replace_rows(self, dataset_id, columns, rows: Iterable[dict], *, outcomes=None):
         validate_columns(columns)
         with self._lock:
             self._connection.execute("SAVEPOINT replace_rows")
@@ -233,7 +279,10 @@ class ResultStore:
                 self._connection.execute("DELETE FROM result_rows_v2 WHERE project_id=? AND dataset_id=?", (self.project_id, dataset_id))
                 self._connection.execute("UPDATE datasets_v2 SET row_count=0 WHERE project_id=? AND id=?", (self.project_id, dataset_id))
                 self.finalize(dataset_id, {"columns": columns})
-                self.append(dataset_id, rows)
+                self.append(dataset_id, rows, outcomes=outcomes)
+                envelope = self._record(dataset_id)
+                envelope["result"]["contentRevision"] += 1
+                self._connection.execute("UPDATE datasets_v2 SET envelope=? WHERE project_id=? AND id=?", (_json(envelope), self.project_id, dataset_id))
                 self._connection.execute("RELEASE SAVEPOINT replace_rows")
             except Exception:
                 self._connection.execute("ROLLBACK TO SAVEPOINT replace_rows")
@@ -244,7 +293,7 @@ class ResultStore:
         with self._lock:
             envelope = self._record(dataset_id)
             old_columns = envelope["result"]["columns"]
-            updates = {key: value for key, value in result_updates.items() if key not in ("datasetId", "rowCount", "rows")}
+            updates = {key: value for key, value in result_updates.items() if key not in ("datasetId", "rowCount", "rows", "rowOutcomes", "contentRevision")}
             if "columns" in updates:
                 validate_columns(updates["columns"])
                 if envelope["result"]["rowCount"] and updates["columns"] != old_columns:
@@ -306,33 +355,39 @@ class ResultStore:
         with self._lock:
             envelope, columns, order, parameters = self._selection(dataset_id, columns, sort)
             records = self._connection.execute(
-                f"SELECT row_index,payload FROM result_rows_v2 WHERE project_id=? AND dataset_id=? ORDER BY {order} LIMIT ? OFFSET ?",
+                f"SELECT row_index,payload,(SELECT outcome FROM result_outcomes_v1 a WHERE a.project_id=r.project_id AND a.dataset_id=r.dataset_id AND a.row_index=r.row_index) FROM result_rows_v2 r WHERE project_id=? AND dataset_id=? ORDER BY {order} LIMIT ? OFFSET ?",
                 [self.project_id, dataset_id, *parameters, limit, offset],
             )
-            indices, rows = [], []
-            for index, payload in records:
+            indices, rows, outcomes = [], [], []
+            for index, payload, outcome in records:
                 row = json.loads(payload)
                 indices.append(index)
                 rows.append({name: row.get(name, "") for name in columns})
-            return {"datasetId": dataset_id, "columns": columns, "rows": rows, "indices": indices, "rowCount": envelope["result"]["rowCount"], "offset": offset}
+                outcomes.append(row_outcome(json.loads(outcome) if outcome else None))
+            return {"datasetId": dataset_id, "columns": columns, "rows": rows, "rowOutcomes": outcomes, "contentRevision": envelope["result"]["contentRevision"], "indices": indices, "rowCount": envelope["result"]["rowCount"], "offset": offset}
 
     def iter_rows(self, dataset_id, *, columns=None, sort=None, batch_size=500):
         """Explicit bulk consumers iterate bounded pages (CSV, Python arrays)."""
+        for record in self.iter_records(dataset_id, columns=columns, sort=sort, batch_size=batch_size):
+            yield record["values"]
+
+    def iter_records(self, dataset_id, *, columns=None, sort=None, batch_size=500):
+        """Stream values and outcomes together so archives/exports cannot detach them."""
         if not isinstance(batch_size, int) or not 1 <= batch_size <= MAX_PAGE_SIZE:
             raise ValueError(f"Row batch size must be between 1 and {MAX_PAGE_SIZE}.")
         with self._lock:
             _, columns, order, parameters = self._selection(dataset_id, columns, sort)
             cursor = self._connection.execute(
-                f"SELECT payload FROM result_rows_v2 WHERE project_id=? AND dataset_id=? ORDER BY {order}", [self.project_id, dataset_id, *parameters])
+                f"SELECT payload,(SELECT outcome FROM result_outcomes_v1 a WHERE a.project_id=r.project_id AND a.dataset_id=r.dataset_id AND a.row_index=r.row_index) FROM result_rows_v2 r WHERE project_id=? AND dataset_id=? ORDER BY {order}", [self.project_id, dataset_id, *parameters])
         try:
             while True:
                 with self._lock:
                     batch = cursor.fetchmany(batch_size)
                 if not batch:
                     return
-                for payload, in batch:
+                for payload, outcome in batch:
                     row = json.loads(payload)
-                    yield {name: row.get(name, "") for name in columns}
+                    yield {"values": {name: row.get(name, "") for name in columns}, "outcome": row_outcome(json.loads(outcome) if outcome else None)}
         finally:
             with self._lock:
                 cursor.close()
@@ -341,6 +396,13 @@ class ResultStore:
         """Stream all selected rows to a sibling temp file, then atomically save."""
         with self._lock:
             _, columns, _, _ = self._selection(dataset_id, columns, sort)
+        status_columns = []
+        for base in ("_pies_status", "_pies_residual", "_pies_message"):
+            name, suffix = base, 1
+            while name in columns or name in status_columns:
+                name = f"{base}_{suffix}"
+                suffix += 1
+            status_columns.append(name)
         destination = Path(path).expanduser().resolve()
         if not destination.parent.is_dir():
             raise ValueError("Choose an existing folder for the CSV file.")
@@ -348,10 +410,11 @@ class ResultStore:
         count = 0
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=columns)
+                writer = csv.DictWriter(stream, fieldnames=[*columns, *status_columns])
                 writer.writeheader()
-                for row in self.iter_rows(dataset_id, columns=columns, sort=sort):
-                    writer.writerow(row)
+                for record in self.iter_records(dataset_id, columns=columns, sort=sort):
+                    outcome = record["outcome"]
+                    writer.writerow({**record["values"], **dict(zip(status_columns, (outcome["status"], outcome.get("residualNorm", ""), outcome.get("message", ""))))})
                     count += 1
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -382,7 +445,7 @@ class ResultStore:
                     if identifier in existing:
                         self.update_metadata(identifier, envelope)
                         if not result.get("datasetId"):
-                            self.replace_rows(identifier, result.get("columns", []), result.get("rows", []))
+                            self.replace_rows(identifier, result.get("columns", []), result.get("rows", []), outcomes=result.get("rowOutcomes"))
                         self.finalize(identifier, result)
                     else:
                         if result.get("datasetId") and result.get("rowCount", 0) > len(result.get("rows", [])):

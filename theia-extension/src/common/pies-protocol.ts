@@ -20,8 +20,13 @@ export interface VariableInfo {
     unit?: string;
 }
 export type ObjectKind = 'variables' | 'parameters' | 'functions';
-export interface UnitMetadata { unit?: string; }
-export interface FunctionInfo extends UnitMetadata { name: string; signature?: string; }
+export interface UnitMetadata {
+    unit?: string;
+}
+export interface FunctionInfo extends UnitMetadata {
+    name: string;
+    signature?: string;
+}
 export interface EquationInfo {
     id: string;
     text: string;
@@ -59,6 +64,11 @@ export interface SolveRequest extends AnalyzeRequest {
     jobId?: string;
     configuration?: number;
 }
+export interface RowOutcome {
+    status: 'valid' | 'failed' | 'unverified';
+    residualNorm?: number;
+    message?: string;
+}
 export interface SolveResult {
     datasetId?: string;
     rowCount?: number;
@@ -68,6 +78,9 @@ export interface SolveResult {
     version: number;
     columns: string[];
     rows: Record<string, number | string>[];
+    rowOutcomes?: RowOutcome[];
+    /** Changes when existing rows are replaced, not when live rows append. */
+    contentRevision?: number;
     success: boolean;
     message: string;
     residualNorm: number;
@@ -99,10 +112,16 @@ export interface PiesService {
     solve(request: SolveRequest): Promise<SolveResult>;
     cancel(): Promise<void>;
     updateNamespace(code: string): Promise<ExecutionResult>;
-    runScript(code: string, document?: AnalyzeRequest, results?: ResultHistoryEntry[]): Promise<ExecutionResult>;
+    runScript(
+        code: string,
+        document?: AnalyzeRequest,
+        results?: ResultHistoryEntry[],
+    ): Promise<ExecutionResult>;
     health(): Promise<{ python: string; ready: boolean }>;
     selectProject(projectId: string): Promise<ResultHistoryEntry[]>;
-    previewSweep(request: AnalyzeRequest): Promise<{ count: number; exact: boolean; uri: string; version: number; output?: string }>;
+    previewSweep(
+        request: AnalyzeRequest,
+    ): Promise<{ count: number; exact: boolean; uri: string; version: number; output?: string }>;
     startSolve(request: SolveRequest): Promise<{ jobId: string }>;
     job(jobId: string): Promise<SolveJob>;
     listResults(): Promise<ResultHistoryEntry[]>;
@@ -110,10 +129,13 @@ export interface PiesService {
     renameResult(datasetId: string, name: string): Promise<void>;
     deleteResult(datasetId: string): Promise<void>;
     setResultColumns(datasetId: string, columns: string[]): Promise<void>;
-    exportResult(datasetId: string, path: string, columns?: string[]): Promise<{ path: string; rowCount: number }>;
+    exportResult(
+        datasetId: string,
+        path: string,
+        columns?: string[],
+    ): Promise<{ path: string; rowCount: number }>;
     saveProject(path: string, manifest: ProjectManifest): Promise<{ path: string }>;
     loadProject(path: string): Promise<ProjectManifest>;
-
 }
 
 /** Wire contracts are data only; module consumers do not import host implementations. */
@@ -127,11 +149,18 @@ export interface ResultPage {
     datasetId: string;
     columns: string[];
     rows: Record<string, number | string>[];
+    rowOutcomes?: RowOutcome[];
+    contentRevision?: number;
     indices: number[];
     rowCount: number;
     offset: number;
 }
-export interface SolveBlock { id: string; equations: string[]; variables: string[]; status: string; }
+export interface SolveBlock {
+    id: string;
+    equations: string[];
+    variables: string[];
+    status: string;
+}
 export interface SolveProgress {
     kind: 'progress' | 'row' | 'blocks' | 'reset';
     jobId: string;
@@ -149,6 +178,8 @@ export interface SolveProgress {
     dataset?: ResultHistoryEntry;
     row?: Record<string, number | string>;
     rowIndex?: number;
+    success?: boolean;
+    residualNorm?: number;
     columns?: string[];
     blocks?: SolveBlock[];
     failedBlock?: string;
@@ -160,15 +191,22 @@ export interface SolveJob {
     result?: SolveResult;
     error?: string;
 }
-export interface PiesClient { onJobEvent(event: SolveProgress): void; }
+export interface PiesClient {
+    onJobEvent(event: SolveProgress): void;
+}
 export interface ProjectManifest {
-    schemaVersion: 1;
+    schemaVersion: 1 | 2;
     projectId: string;
     name: string;
     documents: AnalyzeRequest[];
     namespaceCode: string;
     scriptCode: string;
-    solverSettings: { method: 'least_squares' | 'newton'; tolerance: number; maxIterations: number; blockSolving: boolean };
+    solverSettings: {
+        method: 'least_squares' | 'newton';
+        tolerance: number;
+        maxIterations: number;
+        blockSolving: boolean;
+    };
     results: ResultHistoryEntry[];
     selectedResultId?: string;
     columnPreferences: Record<string, string[]>;

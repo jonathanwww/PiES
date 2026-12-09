@@ -1,0 +1,9 @@
+# Generated output and local dependencies are never formatting targets.
+node_modules/
+**/lib/
+**/lib-gen/
+**/src-gen/
+**/dist/
+**/build/
+.venv/
+.pies-data/

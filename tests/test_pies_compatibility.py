@@ -7,7 +7,7 @@ from pathlib import Path
 from pies_core.runtime import Runtime
 
 
-ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class CompatibilityTests(unittest.TestCase):
     def test_original_shipped_script_runs(self):
         solved = self.runtime.solve(self.document)
         self.assertTrue(solved["success"], solved["message"])
-        response = self.run_code((ROOT / "view/editor/default_text/editor.default.python.txt").read_text())
+        response = self.run_code((FIXTURES / "script-introspection.py").read_text())
         self.assertNotIn("error", response)
         self.assertIn("[{'a': 2}, {'a': 3}]", response["output"])
         self.assertIn("['a', 'x']", response["output"])

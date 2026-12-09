@@ -11,7 +11,10 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
     constructor(settings: SolverSettings) {
         super({ title: 'Solver settings', maxWidth: 440 });
         this.addClass('pies-solver-settings-dialog');
-        for (const [value, label] of [['least_squares', 'Trust-region least squares'], ['newton', 'Newton']]) {
+        for (const [value, label] of [
+            ['least_squares', 'Trust-region least squares'],
+            ['newton', 'Newton'],
+        ]) {
             this.method.add(new Option(label, value));
         }
         this.method.value = settings.method;
@@ -26,7 +29,8 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
         this.appendField('Tolerance', this.tolerance);
         this.appendField('Iteration limit', this.iterations);
         const note = document.createElement('p');
-        note.textContent = 'Equations are checked automatically as you type. These settings apply when you solve. Newton requires equal numbers of equations and unknowns, without inequalities. Block solving uses dependency blocks for structurally square equality systems; other systems use the whole-system solver.';
+        note.textContent =
+            'Equations are checked automatically as you type. These settings apply when you solve. Newton requires equal numbers of equations and unknowns, without inequalities. Block solving uses dependency blocks for structurally square equality systems; other systems use the whole-system solver.';
         this.contentNode.appendChild(note);
         this.appendCloseButton('Cancel');
         this.appendAcceptButton('Save');
@@ -35,7 +39,9 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
     protected appendField(text: string, control: HTMLInputElement | HTMLSelectElement): void {
         const label = document.createElement('label');
         label.textContent = text;
-        control.classList.add(control instanceof HTMLSelectElement ? 'theia-select' : 'theia-input');
+        control.classList.add(
+            control instanceof HTMLSelectElement ? 'theia-select' : 'theia-input',
+        );
         control.setAttribute('aria-label', text);
         control.addEventListener('input', () => this.update());
         control.addEventListener('change', () => this.update());
@@ -44,7 +50,12 @@ export class PiesSolverSettingsDialog extends AbstractDialog<SolverSettings> {
     }
 
     get value(): SolverSettings {
-        return { method: this.method.value as SolverSettings['method'], tolerance: Number(this.tolerance.value), maxIterations: Number(this.iterations.value), blockSolving: this.blocks.checked };
+        return {
+            method: this.method.value as SolverSettings['method'],
+            tolerance: Number(this.tolerance.value),
+            maxIterations: Number(this.iterations.value),
+            blockSolving: this.blocks.checked,
+        };
     }
 
     protected override isValid(value: SolverSettings): string {
