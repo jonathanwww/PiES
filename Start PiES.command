@@ -26,7 +26,6 @@ fi
 PIES_SELECTED_NODE=""
 for pies_candidate in \
     "${PIES_NODE:-}" \
-    "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node" \
     /opt/homebrew/opt/node@24/bin/node \
     /opt/homebrew/bin/node \
     /usr/local/bin/node \

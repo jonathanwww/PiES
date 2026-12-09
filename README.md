@@ -104,4 +104,3 @@ yarn benchmark     # Cold & incremental analysis benchmark
 - [Headless Engine API](docs/headless-engine.md) — Using `pies_core` directly from Python/CLI
 - [Module API](docs/module-api.md) — Building custom workbench panels
 - [Project Workflow](docs/project-workflow.md) & [Project Format](docs/project-format.md) — `.pies-project` archives
-- [Feature Parity](docs/feature-parity.md) & [Theia Migration Notes](docs/theia-migration.md)
